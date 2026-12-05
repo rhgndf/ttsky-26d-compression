@@ -2,13 +2,23 @@
 
 // Nibble-serial LZ4 block codec.
 //
-// All 16-bit registers (W, P, Q, E, A, PT) are 4-nibble rings that share one
-// 4-bit ALU.  An ALU state lasts four clocks (nc = 0..3); every ring rotates
-// right by one nibble per clock, the destination ring takes the ALU result in
-// its top nibble, and after four clocks every ring is aligned again.  Flags
-// (carry, zero) are valid on the last clock (nc == 3).  PSRAM transfers
-// happen in "transaction" states; table transfers also rotate the rings once
-// per nibble so that E can be filled and P can be written nibble-serially.
+// All 16-bit registers (W, P, Q, E, A, T) are 4-nibble rings that rotate
+// right by one nibble on every clock; the free-running phase counter nc says
+// which nibble is at the bottom.  The rings share one 4-bit ALU: an ALU op
+// starts at nc == 0 and lasts four clocks, the destination ring takes the
+// ALU result in its top nibble, and flags (carry, zero) are valid on the
+// last clock (nc == 3).  PSRAM transfers happen in "transaction" states and
+// start on a fixed phase so that the PSRAM controller, which takes one
+// nibble every three clocks, walks through the address and data nibbles in
+// order.
+//
+// Compression: W = bytes received (history 0..W-1), P = current position,
+// A = anchor (first pending literal), Q = end of the loaded window or of the
+// match being extended, E = hash-table candidate and then match offset,
+// T = scratch and PSRAM address.  cur holds the 4-byte window at P; it is
+// also the compare reference, and its top byte is the output byte.
+// Decompression: W = output position, P = literal / match count,
+// A = token match nibble, E = match offset.
 module lz4_engine (
     input  wire        clk,
     input  wire        rst_n,
@@ -21,12 +31,12 @@ module lz4_engine (
     input  wire        ps_busy,
     input  wire        ps_done,
     input  wire        ps_strobe,
-    input  wire        ps_arot,
     input  wire [3:0]  ps_sd_in,
     output wire        ps_req,
     output wire        ps_we,
     output wire        ps_tbl,
     output wire [3:0]  ps_anib,
+    output wire [3:0]  ps_pnib,
     output wire [7:0]  ps_wbyte,
     output wire        in_ready,
     output reg         out_valid,
@@ -39,63 +49,59 @@ module lz4_engine (
         CLR = 6'd1,
         CHK1 = 6'd2,
         CHK2 = 6'd3,
-        WIN1 = 6'd4,
-        WIN2 = 6'd5,
-        WIN3 = 6'd6,
-        ADVP = 6'd7,
-        SETPT = 6'd8,
-        RD1 = 6'd9,
-        RD2 = 6'd10,
-        QPT = 6'd11,
-        HASH = 6'd12,
-        HASH2 = 6'd13,
-        TRD = 6'd14,
-        TWR = 6'd15,
-        CC1 = 6'd16,
-        CC2 = 6'd17,
-        CMP1 = 6'd18,
-        CMP2 = 6'd19,
-        ALIGN = 6'd20,
-        MATCH = 6'd21,
-        PTQ = 6'd22,
-        FIN = 6'd23,
-        E1 = 6'd24,
-        E2 = 6'd25,
-        E3 = 6'd26,
-        E4 = 6'd27,
-        E5 = 6'd28,
-        E6 = 6'd29,
-        L0 = 6'd30,
-        L1 = 6'd31,
-        L3 = 6'd32,
-        L4 = 6'd33,
-        O1 = 6'd34,
-        O2 = 6'd35,
-        M1 = 6'd36,
-        M2 = 6'd37,
-        X1 = 6'd38,
-        X2 = 6'd39,
-        X3 = 6'd40,
-        F1 = 6'd41,
-        F2 = 6'd42,
-        DT = 6'd43,
-        DT1 = 6'd44,
-        DT2 = 6'd45,
-        DLX = 6'd46,
-        DL = 6'd47,
-        DW1 = 6'd48,
-        DW2 = 6'd49,
-        DW3 = 6'd50,
-        DW4 = 6'd51,
-        DA = 6'd52,
-        DA1 = 6'd53,
-        DA2 = 6'd54,
-        DA3 = 6'd55,
-        DM = 6'd56,
-        DMX = 6'd57,
-        DC1 = 6'd58,
-        DC2 = 6'd59,
-        DONE = 6'd60;
+        ADVP = 6'd4,
+        SETPT = 6'd5,
+        RD1 = 6'd6,
+        RD2 = 6'd7,
+        QPT = 6'd8,
+        HASH = 6'd9,
+        HASH2 = 6'd10,
+        TRD = 6'd11,
+        TWR = 6'd12,
+        CC1 = 6'd13,
+        CC2 = 6'd14,
+        CMP1 = 6'd15,
+        CMP2 = 6'd16,
+        ALIGN = 6'd17,
+        MATCH = 6'd18,
+        PTQ = 6'd19,
+        FIN = 6'd20,
+        E1 = 6'd21,
+        E2 = 6'd22,
+        E3 = 6'd23,
+        E4 = 6'd24,
+        E5 = 6'd25,
+        E6 = 6'd26,
+        L0 = 6'd27,
+        L1 = 6'd28,
+        L3 = 6'd29,
+        L4 = 6'd30,
+        O1 = 6'd31,
+        O2 = 6'd32,
+        M1 = 6'd33,
+        M2 = 6'd34,
+        X1 = 6'd35,
+        X2 = 6'd36,
+        X3 = 6'd37,
+        F1 = 6'd38,
+        F2 = 6'd39,
+        DT = 6'd40,
+        DT1 = 6'd41,
+        DT2 = 6'd42,
+        DLX = 6'd43,
+        DL = 6'd44,
+        WIN1 = 6'd45,
+        WIN2 = 6'd46,
+        WIN3 = 6'd47,
+        DW4 = 6'd48,
+        DA = 6'd49,
+        DA1 = 6'd50,
+        DA2 = 6'd51,
+        DA3 = 6'd52,
+        DM = 6'd53,
+        DMX = 6'd54,
+        DC1 = 6'd55,
+        DONE = 6'd56;
 
     // ALU operand / destination codes
     localparam [2:0] AZ = 3'd0, AW = 3'd1, AP = 3'd2, AQ = 3'd3,
@@ -111,11 +117,12 @@ module lz4_engine (
     reg [1:0]  nc;
     reg [1:0]  bc;
     reg [1:0]  ctx;
-    wire [15:0] W, P, Q, E, A, T;
+    reg  [15:0] W, P, Q, E, A, T;
     wire [31:0] cur;
     wire        cy, zacc;
     reg        in_full, end_flag;
     reg        ok, has_match, ll_long, ml_long, mx, dcopy;
+    reg        opr;       // ALU op in progress (nc = 1..3)
 
     wire eof  = end_flag && !in_full;
     wire last = (nc == 2'd3);
@@ -196,18 +203,14 @@ module lz4_engine (
                          need_ib = 1; end
             DL:    begin alu_st = 1; bsel = BI; need_ib = 1; need_ob = 1;
                          ob_mode = 2'd1; end
-            DW1:   begin alu_st = 1; asel = AQ; dsel = DT_; end
-            DW2:   begin txn = 1; we_c = 1; end
-            DW3:   begin alu_st = 1; asel = AQ; bsel = BK; dsel = DQ; end
             DW4:   begin alu_st = 1; asel = AP; bsel = BK; sub = 1; dsel = DP; end
             DA1:   begin alu_st = 1; bsel = BI; dsel = DE; end
             DA2:   begin alu_st = 1; asel = AE; bsel = BIX; dsel = DE;
                          need_ib = 1; end
-            DA3:   begin alu_st = 1; asel = AQ; bsel = BE; sub = 1; end
+            DA3:   begin alu_st = 1; asel = AW; bsel = BE; sub = 1; end
             DM:    begin alu_st = 1; asel = AA; bsel = BK; kconst = 8'd4;
                          dsel = DP; end
-            DC1:   begin alu_st = 1; asel = AQ; bsel = BE; sub = 1; dsel = DT_; end
-            DC2:   begin txn = 1; need_ob = 1; end
+            DC1:   begin alu_st = 1; asel = AW; bsel = BE; sub = 1; dsel = DT_; end
             default: begin end
         endcase
     end
@@ -254,16 +257,17 @@ module lz4_engine (
     // ---------------- stall / run ----------------
     wire stall = (need_ob && out_valid) || (need_ib && !in_full) ||
                  ((state == CLR) && ps_busy);
-    wire run   = alu_st && !stall;
+    // an op starts only on nc == 0 and then runs for the whole rotation
+    wire run   = (nc == 2'd0) ? (alu_st && !stall) : opr;
     wire tstrobe = ps_strobe && txn && tbl_c;
-    wire rot   = run || tstrobe || ps_arot;
 
-    assign ps_req   = txn && !(need_ob && out_valid);
+    // history transfers start at nc == 2, table transfers at nc == 1
+    assign ps_req   = txn && !(need_ob && out_valid) && nc == {1'b0, !tbl_c};
     assign ps_we    = we_c;
     assign ps_tbl   = tbl_c;
     assign ps_anib  = T[3:0];
-    assign ps_wbyte = tbl_c ? {P[3:0], P[3:0]} :
-                      ((state == WIN2) ? ibyte : out_byte);
+    assign ps_pnib  = P[3:0];
+    assign ps_wbyte = (ctx == C_DEC) ? out_byte : ibyte;
 
     assign in_ready = (state != IDLE) && (state != DONE) && !in_full && !end_flag;
     assign done     = (state == DONE) && !out_valid;
@@ -296,12 +300,14 @@ module lz4_engine (
     wire [3:0] a_top = (run && (dsel == DA_ || d_all)) ? dres : A[3:0];
     wire [3:0] t_top = (run && (dsel == DT_ || d_all)) ? dres : T[3:0];
 
-    lz4_ffm #(16) ff_w (.clk(clk), .en(rot), .d({w_top, W[15:4]}), .q(W));
-    lz4_ffm #(16) ff_p (.clk(clk), .en(rot), .d({p_top, P[15:4]}), .q(P));
-    lz4_ffm #(16) ff_q (.clk(clk), .en(rot), .d({q_top, Q[15:4]}), .q(Q));
-    lz4_ffm #(16) ff_e (.clk(clk), .en(rot), .d({e_top, E[15:4]}), .q(E));
-    lz4_ffm #(16) ff_a (.clk(clk), .en(rot), .d({a_top, A[15:4]}), .q(A));
-    lz4_ffm #(16) ff_t (.clk(clk), .en(rot), .d({t_top, T[15:4]}), .q(T));
+    always @(posedge clk) begin
+        W <= {w_top, W[15:4]};
+        P <= {p_top, P[15:4]};
+        Q <= {q_top, Q[15:4]};
+        E <= {e_top, E[15:4]};
+        A <= {a_top, A[15:4]};
+        T <= {t_top, T[15:4]};
+    end
     // cur doubles as the output byte register: out_byte = cur[31:24].
     // Window loads, compares and the hash only run while out_valid is 0.
     lz4_ffm #(32) ff_cur (.clk(clk), .en(cur_sh), .d({cur_top, cur[31:4]}),
@@ -327,7 +333,7 @@ module lz4_engine (
                        else if (eof) tgt = (ctx == C_EXT) ? E1 : FIN;
                        else tgt = CHK1;
                    end
-            WIN3:  br = 1;
+            WIN3:  begin err = cout; if (ctx != C_DEC) br = 1; end
             RD2:   if (bc != 2'd3) begin br = 1; tgt = RD1; end
                    else if (ctx == C_EXT) begin br = 1; tgt = PTQ; end
             QPT:   if (ctx == C_EXT) begin br = 1; tgt = ok ? CHK1 : E1; end
@@ -342,6 +348,7 @@ module lz4_engine (
             PTQ:   begin br = 1; tgt = CMP1; end
             E6:    if (ll_long) begin br = 1; tgt = X1; end
             L1:    if (zero) begin br = 1; tgt = has_match ? O1 : DONE; end
+            L3:    if (ctx == C_DEC) begin br = 1; tgt = WIN1; end
             L4:    begin br = 1; tgt = L1; end
             O2:    if (!ml_long) begin br = 1; tgt = F1; end
             X1:    if (!cout) begin br = 1; tgt = X3; end
@@ -354,7 +361,6 @@ module lz4_engine (
                    end
             DLX:   begin err = eof || cout; br = 1; tgt = ib_ff ? DLX : DL; end
             DL:    err = eof;
-            DW3:   err = cout;
             DW4:   begin br = 1;
                        tgt = zero ? (dcopy ? DT : DA) : (dcopy ? DC1 : DL);
                    end
@@ -365,7 +371,7 @@ module lz4_engine (
             // token's match nibble (A nibble 0) sits in A[7:4]
             DM:    if (A[7:4] != 4'hf) begin br = 1; tgt = DC1; end
             DMX:   begin err = eof || cout; if (ib_ff) br = 1; tgt = DMX; end
-            DC2:   begin br = 1; tgt = DW1; end
+            DC1:   begin br = 1; tgt = L3; end
             default: begin end
         endcase
     end
@@ -375,19 +381,18 @@ module lz4_engine (
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             state <= IDLE;
-            nc <= 2'd0; bc <= 2'd0; ctx <= C_LOAD;
+            nc <= 2'd0; opr <= 1'b0;
             in_full <= 1'b0; end_flag <= 1'b0; out_valid <= 1'b0;
-            error <= 1'b0; ok <= 1'b0; has_match <= 1'b0;
-            ll_long <= 1'b0; ml_long <= 1'b0; mx <= 1'b0; dcopy <= 1'b0;
+            error <= 1'b0;
         end else if (start) begin
-            state <= CLR; nc <= 2'd0; ctx <= mode ? C_DEC : C_LOAD;
+            state <= CLR; nc <= nc + 2'd1; opr <= 1'b0;
             in_full <= 1'b0; end_flag <= 1'b0; out_valid <= 1'b0;
-            error <= 1'b0; has_match <= 1'b0; mx <= 1'b0;
+            error <= 1'b0;
         end else begin
             if (end_job) end_flag <= 1'b1;
             if (pop) out_valid <= 1'b0;
-            if (run) nc <= nc + 2'd1;
-            if (ps_strobe && state == CMP1 && ps_sd_in != cur[3:0]) ok <= 1'b0;
+            nc <= nc + 2'd1;
+            opr <= run && !last;
 
             if (err_now) begin
                 error <= 1'b1;
@@ -395,13 +400,29 @@ module lz4_engine (
             end else if (step) begin
                 state <= br ? tgt : state + 6'd1;
                 case (state)
-                    WIN3, DT2, DLX, DMX, DL, DA1, DA2: in_full <= 1'b0;
+                    DT2, DLX, DMX, DL, DA1, DA2: in_full <= 1'b0;
+                    WIN3: if (ctx != C_DEC) in_full <= 1'b0;
                     default: begin end
                 endcase
                 case (state)
-                    E6, X2, X3, L3, O1, O2, DW3: out_valid <= 1'b1;
+                    E6, X2, X3, L3, O1, O2, DL: out_valid <= 1'b1;
                     default: begin end
                 endcase
+            end
+
+            if (push) in_full <= 1'b1;
+        end
+    end
+
+    // Job flags need no reset: each is written before it is read.
+    always @(posedge clk) begin
+        if (start) begin
+            ctx <= mode ? C_DEC : C_LOAD;
+            has_match <= 1'b0;
+            mx <= 1'b0;
+        end else begin
+            if (ps_strobe && state == CMP1 && ps_sd_in != cur[3:0]) ok <= 1'b0;
+            if (step && !err_now) begin
                 case (state)
                     SETPT: bc <= (ctx == C_ADV) ? 2'd3 : 2'd0;
                     RD2, CMP2, ALIGN: bc <= bc + 2'd1;
@@ -421,8 +442,6 @@ module lz4_engine (
                     default: begin end
                 endcase
             end
-
-            if (push) in_full <= 1'b1;
         end
     end
 endmodule
