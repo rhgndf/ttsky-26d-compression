@@ -1,9 +1,7 @@
 `timescale 1ns/1ps
 `default_nettype none
 
-module tb #(
-    parameter integer PSRAM_READ_DELAY_NS = 18
-);
+module tb;
 
     reg clk;
     reg rst_n;
@@ -15,12 +13,15 @@ module tb #(
     wire [3:0] host_sd;
     wire [3:0] host_sd_oe;
     wire [3:0] psram_sd_raw;
-    wire [3:0] psram_sd_delayed;
+    reg  [3:0] psram_sd_delayed;
     wire [3:0] psram_sd_bus;
 
     assign host_sd = {uio_out[5], uio_out[4], uio_out[2], uio_out[1]};
     assign host_sd_oe = {uio_oe[5], uio_oe[4], uio_oe[2], uio_oe[1]};
-    assign #(PSRAM_READ_DELAY_NS) psram_sd_delayed = psram_sd_raw;
+    // PSRAM read-data delay (pad + board); test.py sets it at each reset
+    integer psram_read_delay_ns = 18;
+    always @(psram_sd_raw)
+        psram_sd_delayed <= #(psram_read_delay_ns) psram_sd_raw;
     assign psram_sd_bus = {
         host_sd_oe[3] ? host_sd[3] : psram_sd_delayed[3],
         host_sd_oe[2] ? host_sd[2] : psram_sd_delayed[2],
@@ -61,13 +62,12 @@ module tb #(
         .spi_clk(uio_out[3]),
         .spi_ncs(uio_out[6]),
         .spi_sin(psram_sd_bus),
-        .spi_sout(psram_sd_raw),
-        .spi_oe(|host_sd_oe)
+        .spi_sout(psram_sd_raw)
     );
 
 `ifndef __pnr__
     initial begin
-        $dumpfile("tb.vcd");
+        $dumpfile("tb.fst");
         $dumpvars(0, tb);
     end
 `endif

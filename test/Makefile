@@ -7,7 +7,6 @@ FST ?= -fst # Use more efficient FST format
 TOPLEVEL_LANG ?= verilog
 SRC_DIR = $(PWD)/../src
 PROJECT_SOURCES = project.v spi_slave.v psram_quad.v lz4_engine.v lz4_ffm.v
-PSRAM_READ_DELAY_NS ?= 18
 
 ifneq ($(GATES),yes)
 
@@ -34,7 +33,6 @@ endif
 
 VERILOG_SOURCES += $(PWD)/ly68l6400_model.v
 COMPILE_ARGS += -g2012
-COMPILE_ARGS += -Ptb.PSRAM_READ_DELAY_NS=$(PSRAM_READ_DELAY_NS)
 
 # Allow sharing configuration between design and testbench via `include`:
 COMPILE_ARGS 		+= -I$(SRC_DIR)

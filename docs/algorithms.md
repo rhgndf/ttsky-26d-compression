@@ -17,7 +17,7 @@ strategy as the hardware LZ4.
 | PackBits RLE | 101.5% | 77.4% | 90.4% | 101.0% |
 | deflate level 9 (reference only) | 34.5% | 18.9% | 43.9% | 100.0% |
 
-Fit for a 1x1 tile with QPI PSRAM:
+Fit for a 1x1 tile with an external quad-SPI PSRAM:
 - **LZ4 (chosen):** byte-aligned tokens, so no bit packer or unpacker is needed. History and the
   hash table live in PSRAM. Standard format: the host can use stock `lz4` tools. The greedy
   single-probe hardware is 2 points behind the reference `lz4` on text and ahead on the binary.

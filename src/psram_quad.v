@@ -17,8 +17,8 @@
 // each transfer on a fixed rotation phase so that:
 //   history byte a  -> 0x00_aaaa
 //   hash entry h    -> 0x1_hhhh_0  (two bytes, never crossing a page)
-// Every transfer ends with one clock of CS_n hold, then CS_n high with an SCK
-// pulse; the controller also comes out of reset with that gap.
+// Every transfer ends with one clock of CS_n hold, then four clocks with
+// CS_n high before the next transfer can start.
 module psram_quad (
     input  wire       clk,
     input  wire       rst_n,
@@ -80,9 +80,8 @@ module psram_quad (
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            // start with a gap: one SCK pulse while CS_n is high
             act <= 1'b0;
-            gap <= 1'b1;
+            gap <= 1'b0;
             n <= 5'd0;
             ph <= 2'd0;
             psram_sck <= 1'b0;
@@ -99,7 +98,6 @@ module psram_quad (
             end
         end else if (gap) begin
             psram_cs_n <= 1'b1;
-            psram_sck <= (n != 5'd0) && (n != 5'd3);
             n <= n + 5'd1;
             if (n == 5'd3) begin
                 gap <= 1'b0;

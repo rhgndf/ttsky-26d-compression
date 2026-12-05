@@ -13,7 +13,8 @@ def hw_hash(x):
     return (x ^ (x >> 7) ^ (x >> 13) ^ (x >> 21)) & 0xFFFF
 
 
-def _lenext(out, r):
+def lenext(out, r):
+    """Append an LZ4 length extension (255-byte steps)."""
     while r >= 255:
         out.append(255)
         r -= 255
@@ -45,20 +46,20 @@ def compress(data, table=None):
                 if k < 4:
                     break
             ll, ml = p - anchor, q - p
-            out.append((min(ll, 15) << 4) | min(ml - 4, 15))
+            out.append((min(ll, 15) << 4) | min(ml - MINMATCH, 15))
             if ll >= 15:
-                _lenext(out, ll - 15)
+                lenext(out, ll - 15)
             out += data[anchor:p]
             out += bytes([off & 255, off >> 8])
-            if ml - 4 >= 15:
-                _lenext(out, ml - 19)
+            if ml - MINMATCH >= 15:
+                lenext(out, ml - MINMATCH - 15)
             p = anchor = q
         else:
             p += 1
     ll = n - anchor
     out.append(min(ll, 15) << 4)
     if ll >= 15:
-        _lenext(out, ll - 15)
+        lenext(out, ll - 15)
     out += data[anchor:n]
     return bytes(out)
 

@@ -74,8 +74,8 @@ module lz4_engine (
         E6 = 6'd26,
         L0 = 6'd27,
         L1 = 6'd28,
-        L3 = 6'd29,
-        L4 = 6'd30,
+        L2 = 6'd29,
+        L3 = 6'd30,
         O1 = 6'd31,
         O2 = 6'd32,
         M1 = 6'd33,
@@ -93,21 +93,21 @@ module lz4_engine (
         WIN1 = 6'd45,
         WIN2 = 6'd46,
         WIN3 = 6'd47,
-        DW4 = 6'd48,
+        WIN4 = 6'd48,
         DA = 6'd49,
         DA1 = 6'd50,
         DA2 = 6'd51,
         DA3 = 6'd52,
         DM = 6'd53,
         DMX = 6'd54,
-        DC1 = 6'd55,
+        DC = 6'd55,
         DONE = 6'd56;
 
     // ALU operand / destination codes
     localparam [2:0] AZ = 3'd0, AW = 3'd1, AP = 3'd2, AQ = 3'd3,
                      AE = 3'd4, AA = 3'd5, AT = 3'd6;
     localparam [2:0] BZ = 3'd0, BP = 3'd1, BQ = 3'd2, BE = 3'd3,
-                     BA = 3'd4, BK = 3'd5, BI = 3'd6, BIX = 3'd7;
+                     BA = 3'd4, BK = 3'd5;
     localparam [2:0] DN = 3'd0, DW = 3'd1, DP = 3'd2, DQ = 3'd3,
                      DE = 3'd4, DA_ = 3'd5, DT_ = 3'd6, DALL = 3'd7;
     // search context
@@ -116,15 +116,17 @@ module lz4_engine (
     reg [5:0]  state;
     reg [1:0]  nc;
     reg [1:0]  bc;
+    (* fsm_encoding = "none" *)  // keep 2 bits; FSM recoding adds flops
     reg [1:0]  ctx;
     reg  [15:0] W, P, Q, E, A, T;
     wire [31:0] cur;
     wire        cy, zacc;
     reg        in_full, end_flag;
-    reg        ok, has_match, ll_long, ml_long, mx, dcopy;
+    reg        ok, ll_long, ml_long, dcopy;
     reg        opr;       // ALU op in progress (nc = 1..3)
 
     wire eof  = end_flag && !in_full;
+    wire has_match = (ctx == C_EXT);  // match found: extending or emitting it
     wire last = (nc == 2'd3);
 
     // ---------------- per-state control ----------------
@@ -134,6 +136,7 @@ module lz4_engine (
     reg [2:0] asel, bsel, dsel;
     reg       sub;
     reg [7:0] kconst;
+    reg       khi;         // BK byte goes in nibbles 2,3
     reg       need_ob, need_ib;
     reg [1:0] ob_mode;     // 0 none, 1 low byte (nc0,1), 2 high byte (nc2,3), 3 nc0 only
     reg       ob_sat;
@@ -141,7 +144,7 @@ module lz4_engine (
 
     always @* begin
         alu_st = 1'b0; txn = 1'b0; we_c = 1'b0; tbl_c = 1'b0;
-        asel = AZ; bsel = BZ; dsel = DN; sub = 1'b0; kconst = 8'd1;
+        asel = AZ; bsel = BZ; dsel = DN; sub = 1'b0; kconst = 8'd1; khi = 1'b0;
         need_ob = 1'b0; need_ib = 1'b0; ob_mode = 2'd0; ob_sat = 1'b0;
         ob_zero = 1'b0;
         case (state)
@@ -190,27 +193,27 @@ module lz4_engine (
             X3:    begin alu_st = 1; asel = AT; need_ob = 1; ob_mode = 2'd1; end
             L0:    begin alu_st = 1; asel = AA; dsel = DT_; end
             L1:    begin alu_st = 1; asel = AT; bsel = BP; sub = 1; end
-            L3:    begin txn = 1; need_ob = 1; end
-            L4:    begin alu_st = 1; asel = AT; bsel = BK; dsel = DT_; end
+            L2:    begin txn = 1; need_ob = 1; end
+            L3:    begin alu_st = 1; asel = AT; bsel = BK; dsel = DT_; end
             O1:    begin alu_st = 1; asel = AE; need_ob = 1; ob_mode = 2'd1; end
             O2:    begin alu_st = 1; asel = AE; need_ob = 1; ob_mode = 2'd2; end
             F1:    begin alu_st = 1; asel = AQ; dsel = DP; end
             F2:    begin alu_st = 1; asel = AQ; dsel = DA_; end
-            DT1:   begin alu_st = 1; bsel = BIX; dsel = DA_; end
-            DT2:   begin alu_st = 1; bsel = BIX; dsel = DP; end
+            DT1:   begin alu_st = 1; bsel = BK; kconst = {4'd0, ibyte[3:0]}; dsel = DA_; end
+            DT2:   begin alu_st = 1; bsel = BK; kconst = {4'd0, ibyte[7:4]}; dsel = DP; end
             DLX, DMX:
-                   begin alu_st = 1; asel = AP; bsel = BI; dsel = DP;
+                   begin alu_st = 1; asel = AP; bsel = BK; kconst = ibyte; dsel = DP;
                          need_ib = 1; end
-            DL:    begin alu_st = 1; bsel = BI; need_ib = 1; need_ob = 1;
+            DL:    begin alu_st = 1; bsel = BK; kconst = ibyte; need_ib = 1; need_ob = 1;
                          ob_mode = 2'd1; end
-            DW4:   begin alu_st = 1; asel = AP; bsel = BK; sub = 1; dsel = DP; end
-            DA1:   begin alu_st = 1; bsel = BI; dsel = DE; end
-            DA2:   begin alu_st = 1; asel = AE; bsel = BIX; dsel = DE;
+            WIN4:  begin alu_st = 1; asel = AP; bsel = BK; sub = 1; dsel = DP; end
+            DA1:   begin alu_st = 1; bsel = BK; kconst = ibyte; dsel = DE; end
+            DA2:   begin alu_st = 1; asel = AE; bsel = BK; kconst = ibyte; khi = 1; dsel = DE;
                          need_ib = 1; end
             DA3:   begin alu_st = 1; asel = AW; bsel = BE; sub = 1; end
             DM:    begin alu_st = 1; asel = AA; bsel = BK; kconst = 8'd4;
                          dsel = DP; end
-            DC1:   begin alu_st = 1; asel = AW; bsel = BE; sub = 1; dsel = DT_; end
+            DC:    begin alu_st = 1; asel = AW; bsel = BE; sub = 1; dsel = DT_; end
             default: begin end
         endcase
     end
@@ -232,14 +235,7 @@ module lz4_engine (
             BQ: b_n = Q[3:0];
             BE: b_n = E[3:0];
             BA: b_n = A[3:0];
-            BK: b_n = nc[1] ? 4'd0 : (nc[0] ? kconst[7:4] : kconst[3:0]);
-            // ibyte as a 16-bit value
-            BI: b_n = nc[1] ? 4'd0 : (nc[0] ? ibyte[7:4] : ibyte[3:0]);
-            // DT1: low token nibble; DT2: high token nibble; DA2: ibyte << 8
-            BIX: b_n = (state == DA2) ?
-                       (nc[1] ? (nc[0] ? ibyte[7:4] : ibyte[3:0]) : 4'd0) :
-                       ((nc == 2'd0) ? ((state == DT2) ? ibyte[7:4] : ibyte[3:0])
-                                     : 4'd0);
+            BK: b_n = (nc[1] != khi) ? 4'd0 : (nc[0] ? kconst[7:4] : kconst[3:0]);
             default: b_n = 4'd0;
         endcase
     end
@@ -348,35 +344,34 @@ module lz4_engine (
             PTQ:   begin br = 1; tgt = CMP1; end
             E6:    if (ll_long) begin br = 1; tgt = X1; end
             L1:    if (zero) begin br = 1; tgt = has_match ? O1 : DONE; end
-            L3:    if (ctx == C_DEC) begin br = 1; tgt = WIN1; end
-            L4:    begin br = 1; tgt = L1; end
+            L2:    if (ctx == C_DEC) begin br = 1; tgt = WIN1; end
+            L3:    begin br = 1; tgt = L1; end
             O2:    if (!ml_long) begin br = 1; tgt = F1; end
             X1:    if (!cout) begin br = 1; tgt = X3; end
             X2:    begin br = 1; tgt = X1; end
-            X3:    begin br = 1; tgt = mx ? F1 : L0; end
+            X3:    begin br = 1; tgt = ll_long ? L0 : F1; end
             F2:    br = 1;
             DT:    if (eof) begin br = 1; tgt = DONE; end
             DT2:   begin br = 1;
                        tgt = zero ? DA : ((ibyte[7:4] == 4'hf) ? DLX : DL);
                    end
-            DLX:   begin err = eof || cout; br = 1; tgt = ib_ff ? DLX : DL; end
-            DL:    err = eof;
-            DW4:   begin br = 1;
-                       tgt = zero ? (dcopy ? DT : DA) : (dcopy ? DC1 : DL);
+            DLX:   begin err = cout; br = 1; tgt = ib_ff ? DLX : DL; end
+            WIN4:  begin br = 1;
+                       tgt = zero ? (dcopy ? DT : DA) : (dcopy ? DC : DL);
                    end
             DA:    if (eof) begin br = 1; tgt = DONE; end
-            DA2:   err = eof || zero;
+            DA2:   err = zero;
             DA3:   err = !cout;
             // at nc == 3 the rings have rotated by three nibbles, so the
             // token's match nibble (A nibble 0) sits in A[7:4]
-            DM:    if (A[7:4] != 4'hf) begin br = 1; tgt = DC1; end
-            DMX:   begin err = eof || cout; if (ib_ff) br = 1; tgt = DMX; end
-            DC1:   begin br = 1; tgt = L3; end
+            DM:    if (A[7:4] != 4'hf) begin br = 1; tgt = DC; end
+            DMX:   begin err = cout; if (ib_ff) br = 1; tgt = DMX; end
+            DC:    begin br = 1; tgt = L2; end
             default: begin end
         endcase
     end
     // eof while waiting for a byte that must arrive is an error immediately
-    wire err_now = err && (step || (need_ib && eof));
+    wire err_now = (err && step) || (need_ib && eof);
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -405,7 +400,7 @@ module lz4_engine (
                     default: begin end
                 endcase
                 case (state)
-                    E6, X2, X3, L3, O1, O2, DL: out_valid <= 1'b1;
+                    E6, X2, X3, L2, O1, O2, DL: out_valid <= 1'b1;
                     default: begin end
                 endcase
             end
@@ -418,8 +413,6 @@ module lz4_engine (
     always @(posedge clk) begin
         if (start) begin
             ctx <= mode ? C_DEC : C_LOAD;
-            has_match <= 1'b0;
-            mx <= 1'b0;
         end else begin
             if (ps_strobe && state == CMP1 && ps_sd_in != cur[3:0]) ok <= 1'b0;
             if (step && !err_now) begin
@@ -431,12 +424,11 @@ module lz4_engine (
                 endcase
                 case (state)
                     CC1: ctx <= C_ADV;
-                    MATCH: begin ctx <= C_EXT; has_match <= 1'b1; end
-                    F2: begin ctx <= C_LOAD; has_match <= 1'b0; mx <= 1'b0; end
-                    FIN: has_match <= 1'b0;
+                    MATCH: ctx <= C_EXT;
+                    F2: ctx <= C_LOAD;
                     E2: ml_long <= cout && has_match;
                     E5: ll_long <= cout;
-                    M1: mx <= 1'b1;
+                    X3: ll_long <= 1'b0;  // X1-X3 next extend the match length
                     DT2: dcopy <= 1'b0;
                     DM: dcopy <= 1'b1;
                     default: begin end

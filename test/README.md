@@ -52,7 +52,9 @@ make COCOTB_TEST_FILTER=random_vectors_test LZ4_RANDOM_SEED=1234
 make COCOTB_TEST_FILTER=random_vectors_test LZ4_RANDOM_CASES=20 LZ4_RANDOM_MAX_LEN=4000
 ```
 
-`PSRAM_READ_DELAY_NS` (default 18) sets the PSRAM model's read-data delay.
+The PSRAM model's read-data delay is set per reset in `test.py`
+(`reset_design`): `codec_test` decompresses with 3 ns, everything else uses
+18 ns.
 
 ## How to view the waveform file
 

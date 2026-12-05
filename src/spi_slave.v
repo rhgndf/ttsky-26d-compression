@@ -32,13 +32,12 @@ module spi_slave (
     output wire       pop
 );
     reg sck_meta, sck_sync, sck_prev;
-    reg cs_meta, cs_sync, cs_prev;
+    reg cs_meta, cs_sync;
     reg [4:0] cnt;
     reg st_in_ready, st_out_valid;
     wire c_start, c_mode, c_end, c_pop, c_push;
 
     wire sck_rise = sck_sync && !sck_prev;
-    wire cs_fall  = cs_prev && !cs_sync;
     wire rise     = !cs_sync && sck_rise && !cnt[4];
     wire cmd_edge = rise && (cnt[3:0] == 4'd15) && !c_start;
 
@@ -55,13 +54,13 @@ module spi_slave (
 
     always @(posedge clk) begin
         sck_meta <= sck;  sck_sync <= sck_meta;  sck_prev <= sck_sync;
-        cs_meta <= cs_n;  cs_sync <= cs_meta;   cs_prev <= cs_sync;
+        cs_meta <= cs_n;  cs_sync <= cs_meta;
 
         if (cs_sync)
             cnt <= 5'd0;
         else if (rise)
             cnt <= cnt + 5'd1;
-        if (cs_fall) begin
+        if (cs_sync) begin
             st_in_ready <= in_ready;
             st_out_valid <= out_valid;
         end

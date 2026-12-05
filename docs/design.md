@@ -34,14 +34,15 @@ host SPI ──► spi_slave ──► lz4_engine ──► psram_quad ──►
 ## Host SPI slave (`spi_slave.v`)
 
 The protocol is in [host-protocol.md](host-protocol.md). SCK and CS_n pass through two-flop
-synchronizers and an edge detector. MOSI is sampled directly at the detected SCK rise, two to three
+synchronizers, and SCK through an edge detector. MOSI is sampled directly at the detected SCK rise, two to three
 clocks after the real edge; a mode-0 host holds it stable for the whole SCK high time (SCK is at
 most clk/8).
 
 A 5-bit counter counts rises; it is cleared while CS_n is high and stops at 16. Only the command
 bits that are used are kept: START and MODE are captured on rises 1–2, END, POP and PUSH on rises
 6–8. START takes effect on the 8th rise, the others on the 16th, gated by `in_ready` / `out_valid`
-as sampled when CS_n fell. The data bits of an accepted PUSH shift straight into the engine's input
+as sampled when CS_n fell (the snapshot follows the flags while CS_n is high and holds while it is
+low). The data bits of an accepted PUSH shift straight into the engine's input
 byte register. MISO returns the status byte, then the output byte (or zero if `out_valid` was not
 set). None of these flops needs a reset.
 
@@ -58,8 +59,8 @@ The APS6404L stays in its power-up SPI mode. Every transfer is one 1-4-4 command
 
 SCK is clk/3: one clock low, two clocks high. Outgoing nibbles are registered at the falling edge;
 read data is sampled one clock after the rising edge, in the middle of its valid window, so no
-sampling option is needed. After the last cycle, CS_n stays low for one clock, then goes high with
-one SCK pulse before the next transfer; the controller also comes out of reset with this gap.
+sampling option is needed. After the last cycle, CS_n stays low for one clock, then stays high
+for four clocks before the next transfer.
 
 Address map (byte addresses in the PSRAM):
 
@@ -121,7 +122,7 @@ candidate and then match offset, T = scratch and PSRAM address.
    slides; a full match sets E = P − E (offset) and starts extension.
 6. **Extend**: read four reference bytes at Q − E into `cur`, compare the bytes at Q against them,
    and advance Q per matching byte. Repeat while all four match and the lookahead allows.
-7. **Emit** (E1–E6, X1–X3, L0–L4, O1/O2, M1/M2): token `{min(ll,15), min(ml−4,15)}` with
+7. **Emit** (E1–E6, X1–X3, L0–L3, O1/O2, M1/M2): token `{min(ll,15), min(ml−4,15)}` with
    ll = P − A and ml = Q − P, literal-length extension bytes, the literals (read back from PSRAM),
    the offset, and match-length extension bytes. Then P = A = Q and the search restarts.
 8. **End**: at EOF, P = W and a final literal-only sequence is emitted. Empty input gives `0x00`.
@@ -133,11 +134,11 @@ E = offset.
 
 1. **Token** (DT, DT1, DT2): EOF here ends the block. A = low nibble, P = high nibble; add
    literal-length extension bytes (DLX) while the nibble is 15.
-2. **Literals** (DL, WIN1–3, DW4): each input byte is returned as an output byte, written to
+2. **Literals** (DL, WIN1–4): each input byte is returned as an output byte, written to
    history at W, and W is incremented.
 3. **Offset** (DA–DA3): EOF here ends the block. Read the little-endian offset; zero or greater than
    W is an error.
-4. **Match** (DM, DMX, DC1, L3, WIN1–3, DW4): P = nibble + 4 plus extension bytes. Each match byte is
+4. **Match** (DM, DMX, DC, L2, WIN1–4): P = nibble + 4 plus extension bytes. Each match byte is
    read from W − E, returned as output and written at W. Re-reading every byte makes overlapping
    offsets (1–3) work.
 
@@ -161,12 +162,14 @@ vendored PSRAM model adapted to the 1-4-4 commands. It checks:
   sometimes decompressed in hardware again), and decompresses a block the `lz4` library made in a
   random fast or high-compression level.
 
-The PSRAM model is run with 18 ns and 3 ns read delays; both pass.
+The PSRAM model's read-data delay is set at each reset: `codec_test` decompresses with 3 ns,
+everything else runs with 18 ns. The gate-level run uses the same tests with fixed vectors of at
+most 256 bytes and fewer, shorter random cases.
 
 ## Area
 
-Flattened Yosys mapping to sky130_fd_sc_hd reports about 10.5k µm² (≈ 64% of the 16.5k µm² 1×1
-core): engine ≈ 8.3k, PSRAM controller ≈ 1.1k, SPI slave ≈ 1.0k. The main savings come from the
+Flattened Yosys mapping to sky130_fd_sc_hd reports about 10.2k µm² (≈ 62% of the 16.5k µm² 1×1
+core): engine ≈ 8.2k, PSRAM controller ≈ 1.1k, SPI slave ≈ 1.0k. The main savings come from the
 nibble-serial datapath (one 4-bit adder), free-running registers without enables, scan flip-flops
 (`sky130_fd_sc_hd__sdfxtp_1`) used as enable flops where an enable is needed (`lz4_ffm.v`), and
 keeping all bulk state in the PSRAM.
