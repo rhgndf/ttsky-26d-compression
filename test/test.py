@@ -14,7 +14,8 @@ GATES = os.environ.get("GATES") == "yes"
 CLOCK_PERIOD_NS = 20
 HASH_BASE = 0x100000
 HASH_STRIDE = 16
-JOB_ROUND_LIMIT = int(os.environ.get("JOB_ROUND_LIMIT", "200000"))
+# a job fails if no command takes effect for this many host rounds
+JOB_STALL_LIMIT = int(os.environ.get("JOB_STALL_LIMIT", "20000"))
 # fixed vectors longer than this are shortened or skipped at gate level
 MAX_LEN = 256 if GATES else 65535
 
@@ -153,7 +154,9 @@ async def run_job(dut, payload, mode, poll_status=True, expect_error=False,
     else:
         status = gpio_status(dut)
 
-    for _ in range(JOB_ROUND_LIMIT):
+    stalled = 0
+    while stalled < JOB_STALL_LIMIT:
+        stalled += 1
         error_seen |= bool(status & ERROR)
         if status & OUT_VALID:
             command, gate = POP, OUT_VALID
@@ -175,6 +178,7 @@ async def run_job(dut, payload, mode, poll_status=True, expect_error=False,
         data = payload[index] if command & PUSH else 0
         snapshot, result_byte = await spi_transaction(dut, command, data)
         if snapshot & gate:  # the command took effect
+            stalled = 0
             if command & POP:
                 output.append(result_byte)
             if command & PUSH:
@@ -184,7 +188,7 @@ async def run_job(dut, payload, mode, poll_status=True, expect_error=False,
         status = snapshot if poll_status else gpio_status(dut)
     else:
         raise AssertionError(
-            f"LZ4 job timed out: input={index}/{len(payload)}, "
+            f"LZ4 job stalled: input={index}/{len(payload)}, "
             f"output={len(output)}, status=0x{status:02x}"
             + engine_debug(dut)
         )
