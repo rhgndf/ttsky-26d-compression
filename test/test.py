@@ -61,7 +61,28 @@ async def reset_design(dut, delay_ns, powerup_delay=False):
     assert (int(dut.uio_out.value) & 0x81) == 0x81
 
 
+def engine_debug(dut):
+    """Internal state for failure messages; RTL only (the GL netlist is flat)."""
+    if GATES:
+        return ""
+    top = dut.user_project
+    engine = top.engine
+    names = ("W", "P", "Q", "E", "A", "T")
+    regs = ", ".join(f"{name}=0x{int(getattr(engine, name).value):04x}" for name in names)
+    return (
+        f", engine_state={int(engine.state.value)}, {regs}, "
+        f"cur=0x{int(engine.cur.value):08x}, "
+        f"in_full={int(engine.in_full.value)}, "
+        f"end_flag={int(engine.end_flag.value)}, "
+        f"ps_busy={int(top.ps_busy.value)}, "
+        f"psram_cs_n={int(top.psram_cs_n.value)}, "
+        f"spi_snapshot={int(top.spi.st_in_ready.value)}"
+    )
+
+
 async def count_engine_blocked_cycles(dut, cycles):
+    if GATES:
+        return
     while True:
         await RisingEdge(dut.clk)
         await ReadOnly()
@@ -152,32 +173,15 @@ async def run_job(dut, payload, mode, poll_status=True, expect_error=False):
     else:
         raise AssertionError(
             f"LZ4 job timed out: input={index}/{len(payload)}, "
-            f"output={len(output)}, status=0x{status:02x}, "
-            f"engine_state={int(dut.user_project.engine.state.value)}, "
-            f"ps_busy={int(dut.user_project.ps_busy.value)}, "
-            f"psram_cs_n={int(dut.user_project.psram_cs_n.value)}, "
-            f"W={int(dut.user_project.engine.W.value)}, "
-            f"P={int(dut.user_project.engine.P.value)}, "
-            f"Q={int(dut.user_project.engine.Q.value)}, "
-            f"E={int(dut.user_project.engine.E.value)}, "
-            f"A={int(dut.user_project.engine.A.value)}, "
-            f"T={int(dut.user_project.engine.T.value)}, "
-            f"cur=0x{int(dut.user_project.engine.cur.value):08x}, "
-            f"in_full={int(dut.user_project.engine.in_full.value)}, "
-            f"end_flag={int(dut.user_project.engine.end_flag.value)}, "
-            f"error={int(dut.user_project.engine.error.value)}, "
-            f"in_ready={int(dut.user_project.in_ready.value)}, "
-            f"spi_snapshot={int(dut.user_project.spi.st_in_ready.value)}"
+            f"output={len(output)}, status=0x{status:02x}"
+            + engine_debug(dut)
         )
 
     monitor.cancel()
     assert error_seen == expect_error, (
-        f"unexpected error={error_seen}, state={int(dut.user_project.engine.state.value)}, "
-        f"P={int(dut.user_project.engine.P.value)}, "
-        f"Q={int(dut.user_project.engine.Q.value)}, "
-        f"E=0x{int(dut.user_project.engine.E.value):04x}, "
-        f"cur=0x{int(dut.user_project.engine.cur.value):08x}, "
+        f"unexpected error={error_seen}, "
         f"input={index}/{len(payload)}, output={len(output)}"
+        + engine_debug(dut)
     )
     assert (int(dut.uio_out.value) & 0x81) == 0x81
     return bytes(output), engine_blocked_cycles[0]
