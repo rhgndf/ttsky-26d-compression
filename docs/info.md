@@ -9,12 +9,57 @@ You can also include images in this folder and reference them in the markdown. E
 
 ## How it works
 
-Explain how your project works
+A streaming LZ4 *block* compressor and decompressor. The host sends bytes over
+SPI and reads back the result, one byte per SPI transaction. The output is a
+standard LZ4 block (no frame header), so `lz4.block.decompress()` or
+`LZ4_decompress_safe()` can decode it, and the decompressor accepts blocks
+produced by any LZ4 encoder. A block is at most 65,535 bytes.
+
+The history buffer and a 64K-entry hash table live in an external QSPI PSRAM
+(RAM A on the [QSPI Pmod](https://github.com/mole99/qspi-pmod), APS6404L)
+on the bidirectional pins.
+
+To fit a 1x1 tile the codec is nibble-serial. All 16-bit pointers are 4-bit
+rotating registers that share a single 4-bit adder. The compressor is greedy
+with one hash probe per position. It reads the 4-byte window at the current
+position, hashes it, swaps the hash-table entry for the current position, and
+compares the candidate byte by byte. On a match it extends it four bytes at a
+time and emits the token, literals, offset and length bytes. The decompressor
+copies literals and matches through the PSRAM, so any offset (including
+overlapping offsets 1-3) works.
 
 ## How to test
 
-Explain how to use your project
+Connect the QSPI Pmod to the bidirectional Pmod port. Hold reset for at least
+150 us after power-up (PSRAM power-up delay). Set `ui[3]` while reset is low
+to choose when PSRAM read data is sampled: 0 = on the SCK rising edge, 1 = one
+clock later (at the SCK falling edge), which tolerates a longer PSRAM output
+delay.
+
+Host SPI is mode 0, MSB first, SCK at most clk/8. Keep CS_n high at least four
+clocks between transactions, and wait at least four clocks after CS_n falls
+before the first SCK edge. Every transaction is exactly 16 SCK cycles: MOSI
+sends `[cmd, data]` and MISO returns `[status, out]`.
+
+| cmd bit | meaning |
+|---|---|
+| 7 | START a new block; bit 6 = 0 compress, 1 decompress |
+| 0 | PUSH `data` (accepted only if `in_ready` was set in this transaction's status) |
+| 1 | POP: `out` was a valid output byte (only if `out_valid` was set) |
+| 2 | END of input (may be combined with PUSH) |
+
+`status = {4'b1010, error, done, out_valid, in_ready}`; the same four flags
+are on `uo[4:1]`. A host loop is: START, then repeat (poll status; POP if
+`out_valid`, else PUSH the next byte if `in_ready`, adding END on the last
+byte) until `done`. An empty input is START followed by END. `error` (bad
+offset, truncated input, or more than 65,535 output bytes) also ends the
+block with `done`.
+
+`test/test.py` contains a complete cocotb host, and `test/golden.py` is a
+bit-exact Python model of the compressor.
 
 ## External hardware
 
-List external hardware used in your project (e.g. PMOD, LED display, etc), if any
+[QSPI Pmod](https://github.com/mole99/qspi-pmod) on the bidirectional port:
+uses RAM A (CS1 on `uio[6]`); the flash (`uio[0]`) and RAM B (`uio[7]`)
+chip selects are held high.
