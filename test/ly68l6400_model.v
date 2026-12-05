@@ -34,8 +34,7 @@ module spiram (
 	input spi_clk,
 	input spi_ncs,
 	input [3:0] spi_sin,
-	output reg [3:0] spi_sout,
-	input spi_oe
+	output reg [3:0] spi_sout
 );
 
 reg [7:0] mem [0:8*1024*1024-1];
@@ -57,7 +56,8 @@ initial begin
 	end
 end
 
-always @(posedge spi_clk) begin
+// CS_n high resets the command state at once, as on the real chip
+always @(posedge spi_clk or posedge spi_ncs) begin
 	if (spi_ncs) begin
 		state <= 0;
 		hinib <= 1;

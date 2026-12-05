@@ -1,5 +1,5 @@
 """Compression-ratio comparison of LZ4 against other hardware-friendly algorithms."""
-import sys, os, zlib, lz4.block
+import glob, sys, os, zlib, lz4.block
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import golden
 
@@ -43,8 +43,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.join(HERE, '..', 'src')
 corpora = {
     'GPL-3 text': load('/usr/share/common-licenses/GPL-3'),
-    'Verilog src': b''.join(open(os.path.join(SRC, f), 'rb').read()
-                            for f in ('lz4_engine.v', 'psram_qpi.v', 'spi_slave.v'))[:65535],
+    'Verilog src': b''.join(load(f) for f in sorted(glob.glob(os.path.join(SRC, '*.v'))))[:65535],
     'x86 binary (ls)': load('/usr/bin/ls'),
     'random': os.urandom(16384),
 }
