@@ -343,3 +343,153 @@ async def quick_smoke_test(dut):
     encoded = lz4.block.compress(payload, store_size=False)
     actual, _ = await run_job(dut, encoded, mode=1)
     assert actual == payload
+
+
+# ---------------------------------------------------------------------------
+# Randomized vectors.  Every run draws a new seed (logged; set LZ4_RANDOM_SEED
+# to repeat a run).  LZ4_RANDOM_CASES and LZ4_RANDOM_MAX_LEN set the size.
+# Each case compresses one vector in hardware (checked bit-exact against the
+# golden model and with lz4.block.decompress), sometimes decompresses that
+# block in hardware again, and decompresses a second vector that the lz4
+# library compressed in a random mode and level.  Vectors rotate through
+# four compressibility levels: high (~5% LZ4 ratio), medium (~60%),
+# low (~90%) and none (random data).
+
+WORDS = (
+    b"the", b"lz4", b"block", b"tiny", b"tapeout", b"match", b"offset",
+    b"literal", b"token", b"psram", b"nibble", b"window", b"hash", b"of",
+    b"and", b"a", b"to", b"compress", b"decompress", b"sky130",
+)
+
+
+LEVELS = ("high", "medium", "low", "none")
+
+
+def lz_stream(rng, length, p_copy, copy_len, literal):
+    """Literal runs and back-references (including overlapping offsets)."""
+    out = bytearray()
+    while len(out) < length:
+        if out and rng.random() < p_copy:
+            offset = min(len(out), rng.choice(
+                (rng.randint(1, 4), rng.randint(1, 64),
+                 rng.randint(1, len(out)))))
+            for _ in range(copy_len()):
+                out.append(out[-offset])
+        else:
+            out += literal()
+    return bytes(out[:length])
+
+
+def text_words(rng, count):
+    return b"".join(
+        rng.choice(WORDS) + rng.choice((b" ", b" ", b" ", b", ", b".\n"))
+        for _ in range(count))
+
+
+def random_vector(rng, max_len, level):
+    """Return (kind, data) at the given compressibility level."""
+    length = rng.randint(0, max_len)
+    if level == "high":
+        kind = rng.choice(("runs", "period", "lz"))
+        if kind == "runs":
+            out = bytearray()
+            while len(out) < length:
+                out += bytes([rng.randrange(256)]) * rng.randint(20, 400)
+            return kind, bytes(out[:length])
+        if kind == "period":
+            unit = rng.randbytes(rng.randint(1, 40)) or b"x"
+            return kind, (unit * (length // len(unit) + 1))[:length]
+        return kind, lz_stream(
+            rng, length, rng.uniform(0.9, 0.98),
+            lambda: rng.randint(19, 700),
+            lambda: rng.randbytes(rng.randint(1, 20)))
+    if level == "medium":
+        kind = rng.choice(("text", "alphabet", "lz"))
+        if kind == "text":
+            return kind, text_words(rng, length)[:length]
+        if kind == "alphabet":
+            symbols = rng.randbytes(rng.randint(2, 4))
+            return kind, bytes(rng.choice(symbols) for _ in range(length))
+        return kind, lz_stream(
+            rng, length, rng.uniform(0.4, 0.7),
+            lambda: rng.randint(4, 40),
+            lambda: rng.randbytes(rng.randint(1, 30)))
+    if level == "low":
+        return "lz", lz_stream(
+            rng, length, rng.uniform(0.3, 0.5),
+            lambda: rng.randint(4, 12),
+            lambda: rng.randbytes(rng.randint(4, 40)))
+    return "random", rng.randbytes(length)
+
+
+def ratio(data):
+    return len(lz4.block.compress(data, store_size=False)) / max(1, len(data))
+
+
+def library_compress(rng, data):
+    """Compress with the lz4 library in a random mode; return (label, block)."""
+    mode = rng.choice(("default", "fast", "hc"))
+    if mode == "default":
+        return mode, lz4.block.compress(data, store_size=False)
+    if mode == "fast":
+        level = rng.randint(1, 64)
+        return f"fast/{level}", lz4.block.compress(
+            data, mode="fast", acceleration=level, store_size=False)
+    level = rng.randint(1, 12)
+    return f"hc/{level}", lz4.block.compress(
+        data, mode="high_compression", compression=level, store_size=False)
+
+
+@cocotb.test()
+async def random_vectors_test(dut):
+    cocotb.start_soon(Clock(dut.clk, CLOCK_PERIOD_NS, unit="ns").start())
+    await Timer(1, unit="ns")
+    await reset_design(dut, delay_ns=18, powerup_delay=True)
+    hash_table = load_hash_table_from_model(dut, check_initial=False)
+
+    seed = int(os.environ.get("LZ4_RANDOM_SEED", random.randrange(1 << 32)))
+    cases = int(os.environ.get("LZ4_RANDOM_CASES", "2" if GATES else "4"))
+    max_len = int(os.environ.get("LZ4_RANDOM_MAX_LEN",
+                                 "64" if GATES else "1200"))
+    dut._log.info(
+        "random vectors: LZ4_RANDOM_SEED=%d LZ4_RANDOM_CASES=%d "
+        "LZ4_RANDOM_MAX_LEN=%d", seed, cases, max_len)
+    rng = random.Random(seed)
+
+    for case in range(cases):
+        where = f"(LZ4_RANDOM_SEED={seed}, case {case})"
+        poll = rng.random() < 0.5
+
+        # hardware compression: bit-exact with the model, valid LZ4
+        level = LEVELS[case % len(LEVELS)]
+        kind, data = random_vector(rng, max_len, level)
+        expected = golden.compress(data, hash_table)
+        actual, _ = await run_job(dut, data, mode=0, poll_status=poll)
+        dut._log.info(
+            "case %d: compress %s/%s, %d -> %d bytes (lz4 ratio %.0f%%)",
+            case, level, kind, len(data), len(actual), 100 * ratio(data))
+        assert actual == expected, (
+            f"compress mismatch {where}: {level}/{kind} len={len(data)} "
+            f"input={data[:32].hex()} got={actual[:32].hex()} "
+            f"want={expected[:32].hex()}")
+        assert lz4.block.decompress(
+            actual, uncompressed_size=len(data)) == data, where
+
+        # hardware decompression of the hardware's own block
+        if rng.random() < 0.5:
+            roundtrip, _ = await run_job(dut, actual, mode=1,
+                                         poll_status=poll)
+            assert roundtrip == data, f"hardware round trip failed {where}"
+
+        # hardware decompression of an lz4-library block
+        level = LEVELS[(case + 2) % len(LEVELS)]
+        kind, data = random_vector(rng, max_len, level)
+        label, block = library_compress(rng, data)
+        actual, _ = await run_job(dut, block, mode=1, poll_status=poll)
+        dut._log.info(
+            "case %d: decompress %s/%s (lz4 %s), %d -> %d bytes",
+            case, level, kind, label, len(block), len(data))
+        assert actual == data, (
+            f"decompress mismatch {where}: {level}/{kind} lz4={label} "
+            f"block={block[:32].hex()} got {len(actual)} bytes, "
+            f"want {len(data)}")
