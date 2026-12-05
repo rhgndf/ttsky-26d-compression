@@ -32,6 +32,28 @@ make -B FST=
 
 This will generate `tb.vcd` instead of `tb.fst`.
 
+## LZ4 tests
+
+`make` runs three tests:
+
+- `quick_smoke_test`: one short block each way.
+- `codec_test`: fixed vectors, compared byte-for-byte with `golden.py` and
+  round-tripped through the `lz4` library, plus decompression of library
+  output, overlapping offsets and malformed blocks.
+- `random_vectors_test`: new random vectors on every run, at four
+  compressibility levels (high, medium, low, incompressible). Hardware
+  compression must match `golden.py` and decompress with `lz4`; blocks made by
+  the `lz4` library in a random mode and level must decompress in hardware.
+
+The random test logs its seed. To repeat or extend a run:
+
+```sh
+make COCOTB_TEST_FILTER=random_vectors_test LZ4_RANDOM_SEED=1234
+make COCOTB_TEST_FILTER=random_vectors_test LZ4_RANDOM_CASES=20 LZ4_RANDOM_MAX_LEN=4000
+```
+
+`PSRAM_READ_DELAY_NS` (default 18) sets the PSRAM model's read-data delay.
+
 ## How to view the waveform file
 
 Using GTKWave
