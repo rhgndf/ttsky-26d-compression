@@ -27,7 +27,8 @@ module tt_um_rhgndf_lz4 (
     wire ps_req;
     wire ps_we;
     wire ps_tbl;
-    wire [15:0] ps_addr;
+    wire [3:0] ps_anib;
+    wire ps_arot;
     wire [7:0] ps_wbyte;
     wire psram_ready;
     wire ps_busy;
@@ -76,7 +77,6 @@ module tt_um_rhgndf_lz4 (
 
     spi_slave spi (
         .clk(clk),
-        .rst_n(rst_n),
         .sck(ui_in[0]),
         .mosi(ui_in[1]),
         .cs_n(ui_in[2]),
@@ -102,7 +102,7 @@ module tt_um_rhgndf_lz4 (
         .req(ps_req),
         .we(ps_we),
         .tbl(ps_tbl),
-        .addr(ps_addr),
+        .anib(ps_anib),
         .wbyte(ps_wbyte),
         .psram_sck(psram_sck),
         .psram_cs_n(psram_cs_n),
@@ -110,6 +110,7 @@ module tt_um_rhgndf_lz4 (
         .sd_oe(sd_oe),
         .ready(psram_ready),
         .busy(ps_busy),
+        .arot(ps_arot),
         .strobe(ps_strobe),
         .done(ps_done)
     );
@@ -126,11 +127,12 @@ module tt_um_rhgndf_lz4 (
         .ps_busy(ps_busy),
         .ps_done(ps_done),
         .ps_strobe(ps_strobe),
+        .ps_arot(ps_arot),
         .ps_sd_in(sd_in),
         .ps_req(ps_req),
         .ps_we(ps_we),
         .ps_tbl(ps_tbl),
-        .ps_addr(ps_addr),
+        .ps_anib(ps_anib),
         .ps_wbyte(ps_wbyte),
         .in_ready(in_ready),
         .out_valid(out_valid),

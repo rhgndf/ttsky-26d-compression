@@ -21,11 +21,12 @@ module lz4_engine (
     input  wire        ps_busy,
     input  wire        ps_done,
     input  wire        ps_strobe,
+    input  wire        ps_arot,
     input  wire [3:0]  ps_sd_in,
     output wire        ps_req,
     output wire        ps_we,
     output wire        ps_tbl,
-    output wire [15:0] ps_addr,
+    output wire [3:0]  ps_anib,
     output wire [7:0]  ps_wbyte,
     output wire        in_ready,
     output reg         out_valid,
@@ -255,12 +256,12 @@ module lz4_engine (
                  ((state == CLR) && ps_busy);
     wire run   = alu_st && !stall;
     wire tstrobe = ps_strobe && txn && tbl_c;
-    wire rot   = run || tstrobe;
+    wire rot   = run || tstrobe || ps_arot;
 
     assign ps_req   = txn && !(need_ob && out_valid);
     assign ps_we    = we_c;
     assign ps_tbl   = tbl_c;
-    assign ps_addr  = T;
+    assign ps_anib  = T[3:0];
     assign ps_wbyte = tbl_c ? {P[3:0], P[3:0]} :
                       ((state == WIN2) ? ibyte : out_byte);
 
@@ -360,7 +361,9 @@ module lz4_engine (
             DA:    if (eof) begin br = 1; tgt = DONE; end
             DA2:   err = eof || zero;
             DA3:   err = !cout;
-            DM:    if (A[3:0] != 4'hf) begin br = 1; tgt = DC1; end
+            // at nc == 3 the rings have rotated by three nibbles, so the
+            // token's match nibble (A nibble 0) sits in A[7:4]
+            DM:    if (A[7:4] != 4'hf) begin br = 1; tgt = DC1; end
             DMX:   begin err = eof || cout; if (ib_ff) br = 1; tgt = DMX; end
             DC2:   begin br = 1; tgt = DW1; end
             default: begin end

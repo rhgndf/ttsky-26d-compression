@@ -25,7 +25,10 @@ def load_hash_table_from_model(dut, check_initial=True):
     memory = dut.psram_model.mem
     table = [0] * 65536
     for index in range(65536):
-        address = HASH_BASE + HASH_STRIDE * index
+        # the controller sends the 16-bit table index nibble-reversed
+        rev = ((index & 0xF) << 12) | ((index & 0xF0) << 4) | \
+              ((index >> 4) & 0xF0) | (index >> 12)
+        address = HASH_BASE + HASH_STRIDE * rev
         byte0 = int(memory[address].value)
         byte1 = int(memory[address + 1].value)
         if check_initial:

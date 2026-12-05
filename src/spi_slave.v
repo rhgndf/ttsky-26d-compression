@@ -2,11 +2,17 @@
 
 // Host SPI slave (mode 0, MSB first, 16 SCK rises per transaction).
 // MOSI carries [cmd, data]; MISO returns [status, out_byte].
-// The command byte is shifted into `cmd`; data bits of an accepted PUSH are
-// shifted straight into `ibyte`, which the engine owns while in_full is set.
+//
+// The used command bits are captured as they arrive: START (bit 7) and MODE
+// (bit 6) on rises 1-2, END/POP/PUSH (bits 2-0) on rises 6-8.  START acts on
+// the 8th rise, the others on the 16th; the rise counter saturates at 16 so
+// further rises do nothing.  Data bits of an accepted PUSH are shifted
+// straight into `ibyte`, which the engine owns while in_full is set.
+//
+// No flip-flop here needs a reset: the synchronizers follow the pins while
+// rst_n is low, and the counter clears whenever CS_n is high.
 module spi_slave (
     input  wire       clk,
-    input  wire       rst_n,
     input  wire       sck,
     input  wire       mosi,
     input  wire       cs_n,
@@ -27,65 +33,52 @@ module spi_slave (
     reg sck_meta, sck_sync, sck_prev;
     reg mosi_meta, mosi_sync;
     reg cs_meta, cs_sync, cs_prev;
-    reg [3:0] cnt;
-    wire [7:0] cmd;
+    reg [4:0] cnt;
     reg st_in_ready, st_out_valid;
+    wire c_start, c_mode, c_end, c_pop, c_push;
 
     wire sck_rise = sck_sync && !sck_prev;
     wire cs_fall  = cs_prev && !cs_sync;
-    wire rise     = !cs_sync && sck_rise;
-    wire cmd_edge = rise && (cnt == 4'd15);
+    wire rise     = !cs_sync && sck_rise && !cnt[4];
+    wire cmd_edge = rise && (cnt[3:0] == 4'd15) && !c_start;
 
-    // After seven rises cmd[6:0] holds command bits 7..1.
-    assign start   = rise && (cnt == 4'd7) && cmd[6] && psram_ready;
-    assign mode    = cmd[5];
-    assign push    = cmd_edge && !cmd[7] && cmd[0] && st_in_ready;
-    assign end_job = cmd_edge && !cmd[7] && cmd[2] && st_in_ready;
-    assign pop     = cmd_edge && !cmd[7] && cmd[1] && st_out_valid;
+    assign start   = rise && (cnt[3:0] == 4'd7) && c_start && psram_ready;
+    assign mode    = c_mode;
+    assign push    = cmd_edge && c_push && st_in_ready;
+    assign end_job = cmd_edge && c_end && st_in_ready;
+    assign pop     = cmd_edge && c_pop && st_out_valid;
 
     // status = {4'b1010, error, done, out_valid, in_ready}
     wire [7:0] status = {4'b1010, error, done, st_out_valid, st_in_ready};
     wire [2:0] bit_i = ~cnt[2:0];
     assign miso = cnt[3] ? (st_out_valid & out_byte[bit_i]) : status[bit_i];
 
-    always @(posedge clk or negedge rst_n) begin
-        if (!rst_n) begin
-            sck_meta <= 1'b0; sck_sync <= 1'b0; sck_prev <= 1'b0;
-            mosi_meta <= 1'b0; mosi_sync <= 1'b0;
-            cs_meta <= 1'b1; cs_sync <= 1'b1; cs_prev <= 1'b1;
-            cnt <= 4'd0;
-            st_in_ready <= 1'b0;
-            st_out_valid <= 1'b0;
-        end else begin
-            sck_meta <= sck;  sck_sync <= sck_meta;  sck_prev <= sck_sync;
-            mosi_meta <= mosi; mosi_sync <= mosi_meta;
-            cs_meta <= cs_n;  cs_sync <= cs_meta;   cs_prev <= cs_sync;
+    always @(posedge clk) begin
+        sck_meta <= sck;  sck_sync <= sck_meta;  sck_prev <= sck_sync;
+        mosi_meta <= mosi; mosi_sync <= mosi_meta;
+        cs_meta <= cs_n;  cs_sync <= cs_meta;   cs_prev <= cs_sync;
 
-            if (cs_fall) begin
-                cnt <= 4'd0;
-                st_in_ready <= in_ready;
-                st_out_valid <= out_valid;
-            end else if (cs_sync) begin
-                cnt <= 4'd0;
-            end else if (sck_rise && cnt != 4'd15) begin
-                cnt <= cnt + 4'd1;
-            end
+        if (cs_sync)
+            cnt <= 5'd0;
+        else if (rise)
+            cnt <= cnt + 5'd1;
+        if (cs_fall) begin
+            st_in_ready <= in_ready;
+            st_out_valid <= out_valid;
         end
     end
 
-    // Command bits shift in on rises 1-8; the 16th rise clears the command so
-    // that further rises do nothing.  Data bits of an accepted PUSH go
-    // straight into ibyte.
-    wire last_rise = rise && (cnt == 4'd15);
-    lz4_ffm #(8) ff_cmd (
-        .clk(clk),
-        .en((rise && !cnt[3]) || last_rise),
-        .d(last_rise ? 8'd0 : {cmd[6:0], mosi_sync}),
-        .q(cmd)
+    lz4_ffm #(2) ff_c76 (
+        .clk(clk), .en(rise && cnt[3:1] == 3'd0),
+        .d({cnt[0] ? c_start : mosi_sync, mosi_sync}), .q({c_start, c_mode})
+    );
+    lz4_ffm #(3) ff_c20 (
+        .clk(clk), .en(rise && cnt[3:0] >= 4'd5 && cnt[3:0] <= 4'd7),
+        .d({c_pop, c_push, mosi_sync}), .q({c_end, c_pop, c_push})
     );
     lz4_ffm #(8) ff_ib (
         .clk(clk),
-        .en(rise && cnt[3] && cmd[0] && !cmd[7] && st_in_ready),
+        .en(rise && cnt[3] && c_push && !c_start && st_in_ready),
         .d({ibyte[6:0], mosi_sync}),
         .q(ibyte)
     );
