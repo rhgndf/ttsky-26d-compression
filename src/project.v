@@ -11,7 +11,6 @@ module tt_um_rhgndf_lz4 (
     input  wire       rst_n
 );
 
-    wire rd_late;
     wire miso;
     wire start;
     wire mode;
@@ -28,9 +27,8 @@ module tt_um_rhgndf_lz4 (
     wire ps_we;
     wire ps_tbl;
     wire [3:0] ps_anib;
-    wire ps_arot;
+    wire [3:0] ps_pnib;
     wire [7:0] ps_wbyte;
-    wire psram_ready;
     wire ps_busy;
     wire ps_done;
     wire ps_strobe;
@@ -41,7 +39,7 @@ module tt_um_rhgndf_lz4 (
     wire psram_cs_n;
     wire _unused = &{
         ena,
-        ui_in[7:4],
+        ui_in[7:3],
         uio_in[7],
         uio_in[6],
         uio_in[3],
@@ -72,9 +70,6 @@ module tt_um_rhgndf_lz4 (
     };
     assign uo_out = {3'b000, error, done, out_valid, in_ready, miso};
 
-    // PSRAM read-sample select, captured while reset is held
-    lz4_ffm #(1) ff_rd_late (.clk(clk), .en(!rst_n), .d(ui_in[3]), .q(rd_late));
-
     spi_slave spi (
         .clk(clk),
         .sck(ui_in[0]),
@@ -85,7 +80,6 @@ module tt_um_rhgndf_lz4 (
         .done(done),
         .error(error),
         .out_byte(out_byte),
-        .psram_ready(psram_ready),
         .miso(miso),
         .start(start),
         .mode(mode),
@@ -95,22 +89,20 @@ module tt_um_rhgndf_lz4 (
         .pop(pop)
     );
 
-    psram_qpi psram (
+    psram_quad psram (
         .clk(clk),
         .rst_n(rst_n),
-        .rd_late(rd_late),
         .req(ps_req),
         .we(ps_we),
         .tbl(ps_tbl),
         .anib(ps_anib),
+        .pnib(ps_pnib),
         .wbyte(ps_wbyte),
         .psram_sck(psram_sck),
         .psram_cs_n(psram_cs_n),
         .sd_out(sd_out),
         .sd_oe(sd_oe),
-        .ready(psram_ready),
         .busy(ps_busy),
-        .arot(ps_arot),
         .strobe(ps_strobe),
         .done(ps_done)
     );
@@ -127,12 +119,12 @@ module tt_um_rhgndf_lz4 (
         .ps_busy(ps_busy),
         .ps_done(ps_done),
         .ps_strobe(ps_strobe),
-        .ps_arot(ps_arot),
         .ps_sd_in(sd_in),
         .ps_req(ps_req),
         .ps_we(ps_we),
         .ps_tbl(ps_tbl),
         .ps_anib(ps_anib),
+        .ps_pnib(ps_pnib),
         .ps_wbyte(ps_wbyte),
         .in_ready(in_ready),
         .out_valid(out_valid),

@@ -6,10 +6,8 @@ SIM ?= icarus
 FST ?= -fst # Use more efficient FST format
 TOPLEVEL_LANG ?= verilog
 SRC_DIR = $(PWD)/../src
-PROJECT_SOURCES = project.v spi_slave.v psram_qpi.v lz4_engine.v lz4_ffm.v
+PROJECT_SOURCES = project.v spi_slave.v psram_quad.v lz4_engine.v lz4_ffm.v
 PSRAM_READ_DELAY_NS ?= 18
-PSRAM_RD_LATE ?= 1
-export PSRAM_RD_LATE
 
 ifneq ($(GATES),yes)
 

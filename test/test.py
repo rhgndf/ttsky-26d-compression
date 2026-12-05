@@ -14,7 +14,6 @@ GATES = os.environ.get("GATES") == "yes"
 CLOCK_PERIOD_NS = 20
 HASH_BASE = 0x100000
 HASH_STRIDE = 16
-RD_LATE = int(os.environ.get("PSRAM_RD_LATE", "1"))
 
 
 def initial_byte(address):
@@ -25,18 +24,16 @@ def load_hash_table_from_model(dut, check_initial=True):
     memory = dut.psram_model.mem
     table = [0] * 65536
     for index in range(65536):
-        # the controller sends the 16-bit table index nibble-reversed
-        rev = ((index & 0xF) << 12) | ((index & 0xF0) << 4) | \
-              ((index >> 4) & 0xF0) | (index >> 12)
-        address = HASH_BASE + HASH_STRIDE * rev
+        address = HASH_BASE + HASH_STRIDE * index
         byte0 = int(memory[address].value)
         byte1 = int(memory[address + 1].value)
         if check_initial:
             assert byte0 == initial_byte(address)
             assert byte1 == initial_byte(address + 1)
-        n0 = (byte0 >> 4) & 0xF
+        # entry nibbles are stored in the order 2, 1, 0, 3
+        n2 = (byte0 >> 4) & 0xF
         n1 = byte0 & 0xF
-        n2 = (byte1 >> 4) & 0xF
+        n0 = (byte1 >> 4) & 0xF
         n3 = byte1 & 0xF
         table[index] = (n3 << 12) | (n2 << 8) | (n1 << 4) | n0
     return table
@@ -53,8 +50,8 @@ def gpio_status(dut):
     )
 
 
-async def reset_design(dut, rd_late, delay_ns, powerup_delay=False):
-    dut.ui_in.value = (rd_late << 3) | 0x04
+async def reset_design(dut, delay_ns, powerup_delay=False):
+    dut.ui_in.value = 0x04
     dut.rst_n.value = 0
     await ClockCycles(dut.clk, 10)
     if powerup_delay:
@@ -84,8 +81,8 @@ async def count_engine_blocked_cycles(dut, cycles):
             cycles[0] += 1
 
 
-async def spi_transaction(dut, command=0, data=0, rd_late=1):
-    ui_base = rd_late << 3
+async def spi_transaction(dut, command=0, data=0):
+    ui_base = 0
     dut.ui_in.value = ui_base | 0x04
     await ClockCycles(dut.clk, 4)
     dut.ui_in.value = ui_base
@@ -111,7 +108,7 @@ async def spi_transaction(dut, command=0, data=0, rd_late=1):
     return received[0], received[1]
 
 
-async def run_job(dut, payload, mode, rd_late, poll_status=True, expect_error=False):
+async def run_job(dut, payload, mode, poll_status=True, expect_error=False):
     payload = bytes(payload)
     output = bytearray()
     index = 0
@@ -122,12 +119,12 @@ async def run_job(dut, payload, mode, rd_late, poll_status=True, expect_error=Fa
         count_engine_blocked_cycles(dut, engine_blocked_cycles)
     )
 
-    await spi_transaction(dut, 0x80 | (mode << 6), 0, rd_late)
+    await spi_transaction(dut, 0x80 | (mode << 6), 0)
     rounds = 0
     while rounds < int(os.environ.get("JOB_ROUND_LIMIT", "200000")):
         rounds += 1
         if poll_status:
-            status, _ = await spi_transaction(dut, 0, 0, rd_late)
+            status, _ = await spi_transaction(dut, 0, 0)
         else:
             await ClockCycles(dut.clk, 1)
             status = gpio_status(dut)
@@ -136,17 +133,17 @@ async def run_job(dut, payload, mode, rd_late, poll_status=True, expect_error=Fa
             error_seen = True
 
         if status & 0x02:
-            _, result_byte = await spi_transaction(dut, 0x02, 0, rd_late)
+            _, result_byte = await spi_transaction(dut, 0x02, 0)
             output.append(result_byte)
         elif index < len(payload) and (status & 0x01):
             command = 0x01
             if index == len(payload) - 1:
                 command |= 0x04
                 ended = True
-            await spi_transaction(dut, command, payload[index], rd_late)
+            await spi_transaction(dut, command, payload[index])
             index += 1
         elif index == len(payload) and not ended and (status & 0x01):
-            await spi_transaction(dut, 0x04, 0, rd_late)
+            await spi_transaction(dut, 0x04, 0)
             ended = True
         elif status & 0x04:
             break
@@ -209,7 +206,7 @@ async def codec_test(dut):
     cocotb.start_soon(Clock(dut.clk, CLOCK_PERIOD_NS, unit="ns").start())
     await Timer(1, unit="ns")
 
-    await reset_design(dut, rd_late=RD_LATE, delay_ns=18, powerup_delay=True)
+    await reset_design(dut, delay_ns=18, powerup_delay=True)
     hash_table = load_hash_table_from_model(dut)
 
     rng = random.Random(0x4C5A34)
@@ -236,7 +233,7 @@ async def codec_test(dut):
     for data in compress_cases:
         expected = golden.compress(data, hash_table)
         actual, blocked_cycles = await run_job(
-            dut, data, mode=0, rd_late=RD_LATE, poll_status=True
+            dut, data, mode=0, poll_status=True
         )
         assert actual == expected, (
             f"compress mismatch for {len(data)} input bytes: "
@@ -264,7 +261,7 @@ async def codec_test(dut):
             engine_cycles_per_byte["random"],
         )
 
-    await reset_design(dut, rd_late=RD_LATE, delay_ns=3)
+    await reset_design(dut, delay_ns=3)
     if GATES:
         decompress_cases = [
             (b"small gate decompress " * 8, "default"),
@@ -294,7 +291,7 @@ async def codec_test(dut):
         else:
             compressed = lz4.block.compress(data, store_size=False)
         actual, blocked_cycles = await run_job(
-            dut, compressed, mode=1, rd_late=RD_LATE, poll_status=True
+            dut, compressed, mode=1, poll_status=True
         )
         assert actual == data
         if decompress_engine_cycles_per_byte is None:
@@ -309,7 +306,7 @@ async def codec_test(dut):
         for offset, seed in ((1, b"A"), (2, b"AB"), (3, b"ABC")):
             encoded, expected = overlapping_block(offset, seed)
             actual, _ = await run_job(
-                dut, encoded, mode=1, rd_late=RD_LATE, poll_status=False
+                dut, encoded, mode=1, poll_status=False
             )
             assert actual == expected
 
@@ -318,7 +315,6 @@ async def codec_test(dut):
                 dut,
                 malformed,
                 mode=1,
-                rd_late=RD_LATE,
                 poll_status=False,
                 expect_error=True,
             )
@@ -327,7 +323,7 @@ async def codec_test(dut):
         interleave_data = b"interleave-" * 64
         expected = golden.compress(interleave_data, hash_table)
         actual, _ = await run_job(
-            dut, interleave_data, mode=0, rd_late=RD_LATE, poll_status=False
+            dut, interleave_data, mode=0, poll_status=False
         )
         assert actual == expected
 
@@ -336,14 +332,14 @@ async def codec_test(dut):
 async def quick_smoke_test(dut):
     cocotb.start_soon(Clock(dut.clk, CLOCK_PERIOD_NS, unit="ns").start())
     await Timer(1, unit="ns")
-    await reset_design(dut, rd_late=RD_LATE, delay_ns=18, powerup_delay=True)
+    await reset_design(dut, delay_ns=18, powerup_delay=True)
     hash_table = load_hash_table_from_model(dut, check_initial=False)
 
     payload = b"single-register SPI smoke test"
     expected = golden.compress(payload, hash_table)
-    actual, _ = await run_job(dut, payload, mode=0, rd_late=RD_LATE)
+    actual, _ = await run_job(dut, payload, mode=0)
     assert actual == expected
 
     encoded = lz4.block.compress(payload, store_size=False)
-    actual, _ = await run_job(dut, encoded, mode=1, rd_late=RD_LATE)
+    actual, _ = await run_job(dut, encoded, mode=1)
     assert actual == payload

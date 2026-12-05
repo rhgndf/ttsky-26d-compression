@@ -1,5 +1,6 @@
 /*
- * Simplified SPI SRAM model. Supports qpi only.
+ * Simplified SPI SRAM model. Supports SPI-mode quad (1-4-4) commands only:
+ * 0xEB quad read (6 wait cycles) and 0x38 quad write.
  *
  * Copyright (C) 2019  Jeroen Domburg <jeroen@spritesmods.com>
  * All rights reserved.
@@ -62,25 +63,23 @@ always @(posedge spi_clk) begin
 		hinib <= 1;
 	end else begin
 		spi_sout_next <= 'hz;
-		if (state==0) begin
-			cmd[7:4]<=spi_sin;
-		end else if (state==1) begin
-			cmd[3:0]<=spi_sin;
-		end else if (state==2) begin
+		if (state<8) begin
+			cmd<={cmd[6:0], spi_sin[0]};
+		end else if (state==8) begin
 			addr[23:20]<=spi_sin;
-		end else if (state==3) begin
+		end else if (state==9) begin
 			addr[19:16]<=spi_sin;
-		end else if (state==4) begin
+		end else if (state==10) begin
 			addr[15:12]<=spi_sin;
-		end else if (state==5) begin
+		end else if (state==11) begin
 			addr[11:8]<=spi_sin;
-		end else if (state==6) begin
+		end else if (state==12) begin
 			addr[7:4]<=spi_sin;
-		end else if (state==7) begin
+		end else if (state==13) begin
 			addr[3:0]<=spi_sin;
 		end else begin
-			if (cmd=='heb) begin //fast read
-				if (state>=13) begin
+			if (cmd=='heb) begin //quad read, 6 wait cycles
+				if (state>=19) begin
 					if (hinib) begin
 						spi_sout_next <= mem[addr][7:4];
 						hinib <= 0;
@@ -90,7 +89,7 @@ always @(posedge spi_clk) begin
 						addr <= addr + 1;
 					end
 				end
-			end else if (cmd=='h02 || cmd=='h38) begin
+			end else if (cmd=='h38) begin
 				if (hinib) begin
 					mem[addr][7:4] <= spi_sin;
 					hinib <= 0;

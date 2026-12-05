@@ -15,12 +15,15 @@ standard LZ4 block (no frame header), so `lz4.block.decompress()` or
 `LZ4_decompress_safe()` can decode it, and the decompressor accepts blocks
 produced by any LZ4 encoder. A block is at most 65,535 bytes.
 
-The history buffer and a 64K-entry hash table live in an external QSPI PSRAM
-(RAM A on the [QSPI Pmod](https://github.com/mole99/qspi-pmod), APS6404L)
-on the bidirectional pins.
+The history buffer and a 64K-entry hash table live in an external quad-SPI
+PSRAM (RAM A on the [QSPI Pmod](https://github.com/mole99/qspi-pmod),
+APS6404L) on the bidirectional pins. The PSRAM stays in its power-up SPI mode
+and is accessed with the 1-4-4 quad read (0xEB) and quad write (0x38)
+commands at SCK = clk/3, so it needs no initialization.
 
-To fit a 1x1 tile the codec is nibble-serial. All 16-bit pointers are 4-bit
-rotating registers that share a single 4-bit adder. The compressor is greedy
+To fit a 1x1 tile the codec is nibble-serial. All 16-bit pointers are
+registers that rotate by one nibble every clock and share a single 4-bit
+adder. The compressor is greedy
 with one hash probe per position. It reads the 4-byte window at the current
 position, hashes it, swaps the hash-table entry for the current position, and
 compares the candidate byte by byte. On a match it extends it four bytes at a
@@ -30,11 +33,8 @@ overlapping offsets 1-3) works.
 
 ## How to test
 
-Connect the QSPI Pmod to the bidirectional Pmod port. Hold reset for at least
-150 us after power-up (PSRAM power-up delay). Set `ui[3]` while reset is low
-to choose when PSRAM read data is sampled: 0 = on the SCK rising edge, 1 = one
-clock later (at the SCK falling edge), which tolerates a longer PSRAM output
-delay.
+Connect the QSPI Pmod to the bidirectional Pmod port. Wait at least 150 us
+after power-up before starting the first block (PSRAM power-up delay).
 
 Host SPI is mode 0, MSB first, SCK at most clk/8. Keep CS_n high at least four
 clocks between transactions, and wait at least four clocks after CS_n falls

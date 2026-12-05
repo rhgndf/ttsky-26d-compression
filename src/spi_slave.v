@@ -10,7 +10,9 @@
 // straight into `ibyte`, which the engine owns while in_full is set.
 //
 // No flip-flop here needs a reset: the synchronizers follow the pins while
-// rst_n is low, and the counter clears whenever CS_n is high.
+// rst_n is low, and the counter clears whenever CS_n is high.  MOSI is not
+// synchronized: it is sampled two clocks after SCK rises, while the host
+// holds it stable for the whole SCK high time.
 module spi_slave (
     input  wire       clk,
     input  wire       sck,
@@ -21,7 +23,6 @@ module spi_slave (
     input  wire       done,
     input  wire       error,
     input  wire [7:0] out_byte,
-    input  wire       psram_ready,
     output wire       miso,
     output wire       start,
     output wire       mode,
@@ -31,7 +32,6 @@ module spi_slave (
     output wire       pop
 );
     reg sck_meta, sck_sync, sck_prev;
-    reg mosi_meta, mosi_sync;
     reg cs_meta, cs_sync, cs_prev;
     reg [4:0] cnt;
     reg st_in_ready, st_out_valid;
@@ -42,7 +42,7 @@ module spi_slave (
     wire rise     = !cs_sync && sck_rise && !cnt[4];
     wire cmd_edge = rise && (cnt[3:0] == 4'd15) && !c_start;
 
-    assign start   = rise && (cnt[3:0] == 4'd7) && c_start && psram_ready;
+    assign start   = rise && (cnt[3:0] == 4'd7) && c_start;
     assign mode    = c_mode;
     assign push    = cmd_edge && c_push && st_in_ready;
     assign end_job = cmd_edge && c_end && st_in_ready;
@@ -55,7 +55,6 @@ module spi_slave (
 
     always @(posedge clk) begin
         sck_meta <= sck;  sck_sync <= sck_meta;  sck_prev <= sck_sync;
-        mosi_meta <= mosi; mosi_sync <= mosi_meta;
         cs_meta <= cs_n;  cs_sync <= cs_meta;   cs_prev <= cs_sync;
 
         if (cs_sync)
@@ -70,16 +69,16 @@ module spi_slave (
 
     lz4_ffm #(2) ff_c76 (
         .clk(clk), .en(rise && cnt[3:1] == 3'd0),
-        .d({cnt[0] ? c_start : mosi_sync, mosi_sync}), .q({c_start, c_mode})
+        .d({cnt[0] ? c_start : mosi, mosi}), .q({c_start, c_mode})
     );
     lz4_ffm #(3) ff_c20 (
         .clk(clk), .en(rise && cnt[3:0] >= 4'd5 && cnt[3:0] <= 4'd7),
-        .d({c_pop, c_push, mosi_sync}), .q({c_end, c_pop, c_push})
+        .d({c_pop, c_push, mosi}), .q({c_end, c_pop, c_push})
     );
     lz4_ffm #(8) ff_ib (
         .clk(clk),
         .en(rise && cnt[3] && c_push && !c_start && st_in_ready),
-        .d({ibyte[6:0], mosi_sync}),
+        .d({ibyte[6:0], mosi}),
         .q(ibyte)
     );
 endmodule
