@@ -12,7 +12,8 @@ import golden
 
 GATES = os.environ.get("GATES") == "yes"
 CLOCK_PERIOD_NS = 20
-HASH_BASE = 0x020000
+HASH_BASE = 0x100000
+HASH_STRIDE = 16
 RD_LATE = int(os.environ.get("PSRAM_RD_LATE", "1"))
 
 
@@ -24,7 +25,7 @@ def load_hash_table_from_model(dut, check_initial=True):
     memory = dut.psram_model.mem
     table = [0] * 65536
     for index in range(65536):
-        address = HASH_BASE + 2 * index
+        address = HASH_BASE + HASH_STRIDE * index
         byte0 = int(memory[address].value)
         byte1 = int(memory[address + 1].value)
         if check_initial:
@@ -71,7 +72,7 @@ async def count_engine_blocked_cycles(dut, cycles):
             continue
         in_ready, out_valid, done, error = (int(flag) for flag in flags)
         if (
-            int(dut.user_project.engine.started.value)
+            int(dut.user_project.engine.state.value) != 0
             and not in_ready
             and not out_valid
             and not done
@@ -153,32 +154,28 @@ async def run_job(dut, payload, mode, rd_late, poll_status=True, expect_error=Fa
             f"LZ4 job timed out: input={index}/{len(payload)}, "
             f"output={len(output)}, status=0x{status:02x}, "
             f"engine_state={int(dut.user_project.engine.state.value)}, "
-            f"ps_state={int(dut.user_project.psram.state.value)}, "
-            f"ps_busy={int(dut.user_project.psram_busy.value)}, "
-            f"psram_sck={int(dut.user_project.psram_sck.value)}, "
+            f"ps_busy={int(dut.user_project.ps_busy.value)}, "
             f"psram_cs_n={int(dut.user_project.psram_cs_n.value)}, "
-            f"w={int(dut.user_project.engine.w.value)}, "
-            f"p={int(dut.user_project.engine.p.value)}, "
-            f"q={int(dut.user_project.engine.q.value)}, "
-            f"ptr={int(dut.user_project.engine.ptr.value)}, "
+            f"W={int(dut.user_project.engine.W.value)}, "
+            f"P={int(dut.user_project.engine.P.value)}, "
+            f"Q={int(dut.user_project.engine.Q.value)}, "
+            f"E={int(dut.user_project.engine.E.value)}, "
+            f"A={int(dut.user_project.engine.A.value)}, "
+            f"T={int(dut.user_project.engine.T.value)}, "
             f"cur=0x{int(dut.user_project.engine.cur.value):08x}, "
             f"in_full={int(dut.user_project.engine.in_full.value)}, "
             f"end_flag={int(dut.user_project.engine.end_flag.value)}, "
-            f"started={int(dut.user_project.engine.started.value)}, "
             f"error={int(dut.user_project.engine.error.value)}, "
             f"in_ready={int(dut.user_project.in_ready.value)}, "
-            f"spi_snapshot={int(dut.user_project.spi.st_in_ready.value)}, "
-            f"spi_sr=0x{int(dut.user_project.spi.sr.value):02x}, "
-            f"status=0x{int(dut.user_project.status.value):02x}, "
-            f"byte_done={int(dut.user_project.ps_bdone.value)}"
+            f"spi_snapshot={int(dut.user_project.spi.st_in_ready.value)}"
         )
 
     monitor.cancel()
     assert error_seen == expect_error, (
         f"unexpected error={error_seen}, state={int(dut.user_project.engine.state.value)}, "
-        f"p={int(dut.user_project.engine.p.value)}, "
-        f"q={int(dut.user_project.engine.q.value)}, "
-        f"e=0x{int(dut.user_project.engine.e.value):04x}, "
+        f"P={int(dut.user_project.engine.P.value)}, "
+        f"Q={int(dut.user_project.engine.Q.value)}, "
+        f"E=0x{int(dut.user_project.engine.E.value):04x}, "
         f"cur=0x{int(dut.user_project.engine.cur.value):08x}, "
         f"input={index}/{len(payload)}, output={len(output)}"
     )

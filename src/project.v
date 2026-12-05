@@ -11,29 +11,28 @@ module tt_um_rhgndf_lz4 (
     input  wire       rst_n
 );
 
-    reg rd_late;
+    wire rd_late;
     wire miso;
     wire start;
     wire mode;
     wire push;
-    wire [7:0] push_data;
+    wire [7:0] ibyte;
     wire end_job;
     wire pop;
-    wire [7:0] status;
     wire in_ready;
     wire out_valid;
     wire done;
     wire error;
     wire [7:0] out_byte;
-    wire ps_start;
+    wire ps_req;
     wire ps_we;
-    wire [17:0] ps_addr;
-    wire ps_more;
+    wire ps_tbl;
+    wire [15:0] ps_addr;
+    wire [7:0] ps_wbyte;
     wire psram_ready;
-    wire psram_busy;
-    wire ps_bdone;
-    wire [3:0] ps_wnib;
-    wire ps_nstrobe;
+    wire ps_busy;
+    wire ps_done;
+    wire ps_strobe;
     wire [3:0] sd_in;
     wire [3:0] sd_out;
     wire [3:0] sd_oe;
@@ -70,13 +69,10 @@ module tt_um_rhgndf_lz4 (
         sd_oe[0],
         1'b1
     };
-    assign status = {4'b1010, error, done, out_valid, in_ready};
     assign uo_out = {3'b000, error, done, out_valid, in_ready, miso};
 
-    always @(posedge clk) begin
-        if (!rst_n)
-            rd_late <= ui_in[3];
-    end
+    // PSRAM read-sample select, captured while reset is held
+    lz4_ffm #(1) ff_rd_late (.clk(clk), .en(!rst_n), .d(ui_in[3]), .q(rd_late));
 
     spi_slave spi (
         .clk(clk),
@@ -84,14 +80,17 @@ module tt_um_rhgndf_lz4 (
         .sck(ui_in[0]),
         .mosi(ui_in[1]),
         .cs_n(ui_in[2]),
-        .status(status),
+        .in_ready(in_ready),
+        .out_valid(out_valid),
+        .done(done),
+        .error(error),
         .out_byte(out_byte),
         .psram_ready(psram_ready),
         .miso(miso),
         .start(start),
         .mode(mode),
         .push(push),
-        .push_data(push_data),
+        .ibyte(ibyte),
         .end_job(end_job),
         .pop(pop)
     );
@@ -100,19 +99,19 @@ module tt_um_rhgndf_lz4 (
         .clk(clk),
         .rst_n(rst_n),
         .rd_late(rd_late),
-        .start(ps_start),
+        .req(ps_req),
         .we(ps_we),
+        .tbl(ps_tbl),
         .addr(ps_addr),
-        .more(ps_more),
-        .wnib(ps_wnib),
+        .wbyte(ps_wbyte),
         .psram_sck(psram_sck),
         .psram_cs_n(psram_cs_n),
         .sd_out(sd_out),
         .sd_oe(sd_oe),
         .ready(psram_ready),
-        .busy(psram_busy),
-        .byte_done(ps_bdone),
-        .nib_strobe(ps_nstrobe)
+        .busy(ps_busy),
+        .strobe(ps_strobe),
+        .done(ps_done)
     );
 
     lz4_engine engine (
@@ -121,19 +120,18 @@ module tt_um_rhgndf_lz4 (
         .start(start),
         .mode(mode),
         .push(push),
-        .push_data(push_data),
+        .ibyte(ibyte),
         .end_job(end_job),
         .pop(pop),
-        .psram_ready(psram_ready),
-        .psram_busy(psram_busy),
-        .ps_bdone(ps_bdone),
-        .ps_nstrobe(ps_nstrobe),
+        .ps_busy(ps_busy),
+        .ps_done(ps_done),
+        .ps_strobe(ps_strobe),
         .ps_sd_in(sd_in),
-        .ps_start(ps_start),
+        .ps_req(ps_req),
         .ps_we(ps_we),
+        .ps_tbl(ps_tbl),
         .ps_addr(ps_addr),
-        .ps_wnib(ps_wnib),
-        .ps_more(ps_more),
+        .ps_wbyte(ps_wbyte),
         .in_ready(in_ready),
         .out_valid(out_valid),
         .done(done),
