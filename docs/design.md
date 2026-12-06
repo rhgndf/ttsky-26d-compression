@@ -174,6 +174,13 @@ nibble-serial datapath (one 4-bit adder), free-running registers without enables
 (`sky130_fd_sc_hd__sdfxtp_1`) used as enable flops where an enable is needed (`lz4_ffm.v`), and
 keeping all bulk state in the PSRAM.
 
+Hold buffers are the largest overhead after placement: most flip-flops load directly from another
+flip-flop (the rotating registers, the `cur` shift), and every such path needs a delay cell to meet
+hold with the flow's 0.25 ns clock uncertainty. `config.json` sets `PL_RESIZER_HOLD_SLACK_MARGIN`
+to 0.05 ns instead of the default 0.1 ns: about 140 hold buffers instead of 165, final utilization
+≈ 82% instead of 84%, and detailed routing in about half an hour instead of over 1.5 hours, with
+hold still met at all corners (worst +0.06 ns at ff, −40 °C).
+
 Speed is limited by the host: the engine needs about 140 clocks per input byte when compressing and
 about 40 per compressed byte when decompressing, while one SPI transaction at clk/8 takes over 128
 clocks.
