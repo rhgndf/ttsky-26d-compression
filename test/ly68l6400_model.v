@@ -1,6 +1,8 @@
 /*
- * Simplified SPI SRAM model. Supports SPI-mode quad (1-4-4) commands only:
- * 0xEB quad read (6 wait cycles) and 0x38 quad write.
+ * Simplified SPI SRAM model.  Powers up in SPI mode; 0x35 (SPI) enters and
+ * 0xF5 (QPI) leaves QPI mode.  In QPI mode: 0xEB quad read (6 wait cycles)
+ * and 0x38 quad write.  Any other command, or any access within 150 us of
+ * power-up (time 0), stops the simulation.
  *
  * Copyright (C) 2019  Jeroen Domburg <jeroen@spritesmods.com>
  * All rights reserved.
@@ -30,6 +32,8 @@
  * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
+`timescale 1ns/1ps
+
 module spiram (
 	input spi_clk,
 	input spi_ncs,
@@ -45,61 +49,70 @@ always @(negedge spi_clk) begin
 end
 
 integer state;
+reg qpi;
 reg [23:0] addr;
 reg [7:0] cmd;
 reg hinib;
 integer i;
 initial begin
-	state <= 0;
+	state = 0;
+	qpi = 0;  // SPI mode after power-up
 	for (i=0; i<8*1024*1024; i++) begin
 		mem[i]=i & 'hff;
 	end
 end
+
+always @(negedge spi_ncs)
+	if ($realtime < 150000)
+		$fatal(1, "psram: accessed at %0.1f us, within the 150 us power-up delay",
+		       $realtime / 1000);
 
 // CS_n high resets the command state at once, as on the real chip
 always @(posedge spi_clk or posedge spi_ncs) begin
 	if (spi_ncs) begin
 		state <= 0;
 		hinib <= 1;
+	end else if (!qpi) begin
+		// SPI mode: command bits on SI (SD0); only 0x35 is expected
+		cmd <= {cmd[6:0], spi_sin[0]};
+		if (state == 7) begin
+			if ({cmd[6:0], spi_sin[0]} == 8'h35)
+				qpi <= 1;
+			else
+				$fatal(1, "psram: unexpected SPI-mode cmd %h", {cmd[6:0], spi_sin[0]});
+		end
+		state <= state + 1;
 	end else begin
 		spi_sout_next <= 'hz;
-		if (state<8) begin
-			cmd<={cmd[6:0], spi_sin[0]};
-		end else if (state==8) begin
-			addr[23:20]<=spi_sin;
-		end else if (state==9) begin
-			addr[19:16]<=spi_sin;
-		end else if (state==10) begin
-			addr[15:12]<=spi_sin;
-		end else if (state==11) begin
-			addr[11:8]<=spi_sin;
-		end else if (state==12) begin
-			addr[7:4]<=spi_sin;
-		end else if (state==13) begin
-			addr[3:0]<=spi_sin;
-		end else begin
-			if (cmd=='heb) begin //quad read, 6 wait cycles
-				if (state>=19) begin
-					if (hinib) begin
-						spi_sout_next <= mem[addr][7:4];
-						hinib <= 0;
-					end else begin
-						spi_sout_next <= mem[addr][3:0];
-						hinib <= 1;
-						addr <= addr + 1;
-					end
-				end
-			end else if (cmd=='h38) begin
+		if (state==0) begin
+			cmd[7:4]<=spi_sin;
+		end else if (state==1) begin
+			cmd[3:0]<=spi_sin;
+			if ({cmd[7:4], spi_sin} == 8'hf5)
+				qpi <= 0;
+			else if ({cmd[7:4], spi_sin} != 8'heb && {cmd[7:4], spi_sin} != 8'h38)
+				$fatal(1, "psram: unexpected QPI cmd %h", {cmd[7:4], spi_sin});
+		end else if (state<8) begin
+			addr <= {addr[19:0], spi_sin};
+		end else if (cmd=='heb) begin //quad read, 6 wait cycles
+			if (state>=13) begin
 				if (hinib) begin
-					mem[addr][7:4] <= spi_sin;
+					spi_sout_next <= mem[addr][7:4];
 					hinib <= 0;
 				end else begin
-					mem[addr][3:0] <= spi_sin;
+					spi_sout_next <= mem[addr][3:0];
 					hinib <= 1;
 					addr <= addr + 1;
 				end
+			end
+		end else begin  // 0x38 quad write
+			if (hinib) begin
+				mem[addr][7:4] <= spi_sin;
+				hinib <= 0;
 			end else begin
-				$display("psram: unknown cmd %h", cmd);
+				mem[addr][3:0] <= spi_sin;
+				hinib <= 1;
+				addr <= addr + 1;
 			end
 		end
 		state <= state + 1;

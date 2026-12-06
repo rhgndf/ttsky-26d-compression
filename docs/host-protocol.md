@@ -3,7 +3,8 @@
 The host uses SPI mode 0 at no more than `clk/8` (6.25 MHz at the 50 MHz
 design clock). Hold `CS_n` high for at least four design clocks between
 transactions, and wait at least four design clocks from `CS_n` falling to the
-first SCK rising edge.
+first SCK rising edge. After power-up, wait at least 150 µs before the first
+START: it also switches the PSRAM to QPI mode.
 
 Each transaction is exactly 16 SCK cycles. MOSI sends `[cmd, din]`, most
 significant bit first; MISO returns `[status, dout]`. `status` is sampled when

@@ -21,7 +21,6 @@ project:
     - "spi_slave.v"
     - "psram_quad.v"
     - "lz4_engine.v"
-    - "lz4_ffm.v"
 
 # The pinout of your project. Leave unused pins blank. DO NOT delete or add any pins.
 # This section is for the datasheet/website. Use descriptive names (e.g., RX, TX, MOSI, SCL, SEG_A, etc.).

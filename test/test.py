@@ -76,7 +76,7 @@ def engine_debug(dut):
     names = ("W", "P", "Q", "E", "A", "T")
     regs = ", ".join(f"{name}=0x{int(getattr(engine, name).value):04x}" for name in names)
     return (
-        f", engine_state={int(engine.state.value)}, {regs}, "
+        f", engine_state={int(engine.st.value).bit_length() - 1}, {regs}, "
         f"cur=0x{int(engine.cur.value):08x}, "
         f"in_full={int(engine.in_full.value)}, "
         f"end_flag={int(engine.end_flag.value)}, "

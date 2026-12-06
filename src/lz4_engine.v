@@ -44,83 +44,45 @@ module lz4_engine (
     output reg         error,
     output wire [7:0]  out_byte
 );
-    localparam [5:0]
-        IDLE = 6'd0,
-        CLR = 6'd1,
-        CHK1 = 6'd2,
-        CHK2 = 6'd3,
-        ADVP = 6'd4,
-        SETPT = 6'd5,
-        RD1 = 6'd6,
-        RD2 = 6'd7,
-        QPT = 6'd8,
-        HASH = 6'd9,
-        HASH2 = 6'd10,
-        TRD = 6'd11,
-        TWR = 6'd12,
-        CC1 = 6'd13,
-        CC2 = 6'd14,
-        CMP1 = 6'd15,
-        CMP2 = 6'd16,
-        ALIGN = 6'd17,
-        MATCH = 6'd18,
-        PTQ = 6'd19,
-        FIN = 6'd20,
-        E1 = 6'd21,
-        E2 = 6'd22,
-        E3 = 6'd23,
-        E4 = 6'd24,
-        E5 = 6'd25,
-        E6 = 6'd26,
-        L0 = 6'd27,
-        L1 = 6'd28,
-        L2 = 6'd29,
-        L3 = 6'd30,
-        O1 = 6'd31,
-        O2 = 6'd32,
-        M1 = 6'd33,
-        M2 = 6'd34,
-        X1 = 6'd35,
-        X2 = 6'd36,
-        X3 = 6'd37,
-        F1 = 6'd38,
-        F2 = 6'd39,
-        DT = 6'd40,
-        DT1 = 6'd41,
-        DT2 = 6'd42,
-        DLX = 6'd43,
-        DL = 6'd44,
-        WIN1 = 6'd45,
-        WIN2 = 6'd46,
-        WIN3 = 6'd47,
-        WIN4 = 6'd48,
-        DA = 6'd49,
-        DA1 = 6'd50,
-        DA2 = 6'd51,
-        DA3 = 6'd52,
-        DM = 6'd53,
-        DMX = 6'd54,
-        DC = 6'd55,
-        DONE = 6'd56;
+    // One-hot sequencer: state X is st[X].  States are numbered in their
+    // default order (the successor of X is X + 1).
+    localparam integer
+        IDLE = 0, CLR = 1, CHK1 = 2, CHK2 = 3, ADVP = 4, SETPT = 5, RD1 = 6,
+        RD2 = 7, QPT = 8, HASH = 9, HASH2 = 10, TRD = 11, TWR = 12, CC1 = 13,
+        CC2 = 14, CMP1 = 15, CMP2 = 16, ALIGN = 17, MATCH = 18, PTQ = 19,
+        FIN = 20, E1 = 21, E2 = 22, E3 = 23, E4 = 24, E5 = 25, E6 = 26,
+        L0 = 27, L1 = 28, L2 = 29, L3 = 30, O1 = 31, O2 = 32, M1 = 33,
+        M2 = 34, X1 = 35, X2 = 36, X3 = 37, F1 = 38, F2 = 39, DT = 40,
+        DT1 = 41, DT2 = 42, DLX = 43, DL = 44, WIN1 = 45, WIN2 = 46,
+        WIN3 = 47, WIN4 = 48, DA = 49, DA1 = 50, DA2 = 51, DA3 = 52, DM = 53,
+        DMX = 54, DC = 55, DONE = 56;
+    localparam integer NS = 57;
+    localparam [NS-1:0] ONE = 1;
+    function [NS-1:0] oh(input integer i);
+        oh = ONE << i;
+    endfunction
 
-    // ALU operand / destination codes
-    localparam [2:0] AZ = 3'd0, AW = 3'd1, AP = 3'd2, AQ = 3'd3,
-                     AE = 3'd4, AA = 3'd5, AT = 3'd6;
-    localparam [2:0] BZ = 3'd0, BP = 3'd1, BQ = 3'd2, BE = 3'd3,
-                     BA = 3'd4, BK = 3'd5;
-    localparam [2:0] DN = 3'd0, DW = 3'd1, DP = 3'd2, DQ = 3'd3,
-                     DE = 3'd4, DA_ = 3'd5, DT_ = 3'd6, DALL = 3'd7;
+    // ALU operand / destination selects, one bit per ring
+    localparam [5:0] AZ = 6'b000000, AW = 6'b000001, AP = 6'b000010,
+                     AQ = 6'b000100, AE = 6'b001000, AA = 6'b010000,
+                     AT = 6'b100000;
+    localparam [4:0] BZ = 5'b00000, BP = 5'b00001, BQ = 5'b00010,
+                     BE = 5'b00100, BA = 5'b01000, BK = 5'b10000;
+    localparam [5:0] DN = 6'b000000, DW = 6'b000001, DP = 6'b000010,
+                     DQ = 6'b000100, DE = 6'b001000, DA_ = 6'b010000,
+                     DT_ = 6'b100000, DALL = 6'b111111;
     // search context
     localparam [1:0] C_LOAD = 2'd0, C_ADV = 2'd1, C_EXT = 2'd2, C_DEC = 2'd3;
 
-    reg [5:0]  state;
+    (* fsm_encoding = "none" *)
+    reg  [NS-1:0] st;
     reg [1:0]  nc;
     reg [1:0]  bc;
     (* fsm_encoding = "none" *)  // keep 2 bits; FSM recoding adds flops
     reg [1:0]  ctx;
     reg  [15:0] W, P, Q, E, A, T;
-    wire [31:0] cur;
-    wire        cy, zacc;
+    reg  [31:0] cur;
+    reg         cy, zacc;
     reg        in_full, end_flag;
     reg        ok, ll_long, ml_long, dcopy;
     reg        opr;       // ALU op in progress (nc = 1..3)
@@ -130,10 +92,12 @@ module lz4_engine (
     wire last = (nc == 2'd3);
 
     // ---------------- per-state control ----------------
+    // Decoded from the one-hot state: each signal is an OR of state bits.
     reg       alu_st;      // state performs an ALU op
     reg       txn;         // state performs a PSRAM transaction
     reg       we_c, tbl_c;
-    reg [2:0] asel, bsel, dsel;
+    reg [5:0] asel, dsel;
+    reg [4:0] bsel;
     reg       sub;
     reg [7:0] kconst;
     reg       khi;         // BK byte goes in nibbles 2,3
@@ -147,98 +111,86 @@ module lz4_engine (
         asel = AZ; bsel = BZ; dsel = DN; sub = 1'b0; kconst = 8'd1; khi = 1'b0;
         need_ob = 1'b0; need_ib = 1'b0; ob_mode = 2'd0; ob_sat = 1'b0;
         ob_zero = 1'b0;
-        case (state)
-            CLR:   begin alu_st = 1; dsel = DALL; end
-            CHK1:  begin alu_st = 1; asel = AW; bsel = BQ; sub = 1; dsel = DT_; end
-            CHK2:  begin alu_st = 1; asel = AT; bsel = BK; sub = 1;
+        (* parallel_case *) case (1'b1)
+            st[CLR]:   begin alu_st = 1; dsel = DALL; end
+            st[CHK1]:  begin alu_st = 1; asel = AW; bsel = BQ; sub = 1; dsel = DT_; end
+            st[CHK2]:  begin alu_st = 1; asel = AT; bsel = BK; sub = 1;
                          kconst = (ctx == C_LOAD) ? 8'd12 : 8'd9; end
-            WIN1:  begin alu_st = 1; asel = AW; dsel = DT_; end
-            WIN2:  begin txn = 1; we_c = 1; end
-            WIN3:  begin alu_st = 1; asel = AW; bsel = BK; dsel = DW; end
-            ADVP:  begin alu_st = 1; asel = AP; bsel = BK; dsel = DP; end
-            SETPT: begin alu_st = 1; asel = AQ; dsel = DT_;
+            st[WIN1]:  begin alu_st = 1; asel = AW; dsel = DT_; end
+            st[WIN2]:  begin txn = 1; we_c = 1; end
+            st[WIN3]:  begin alu_st = 1; asel = AW; bsel = BK; dsel = DW; end
+            st[ADVP]:  begin alu_st = 1; asel = AP; bsel = BK; dsel = DP; end
+            st[SETPT]: begin alu_st = 1; asel = AQ; dsel = DT_;
                          if (has_match) begin bsel = BE; sub = 1; end end
-            RD1:   begin txn = 1; need_ob = 1; end
-            RD2:   begin alu_st = 1; asel = AT; bsel = BK; dsel = DT_; end
-            QPT:   begin alu_st = 1; asel = AT; dsel = DQ; end
-            PTQ:   begin alu_st = 1; asel = AQ; dsel = DT_; end
-            HASH:  begin alu_st = 1; dsel = DT_; end
-            HASH2: begin alu_st = 1; end  // cur: 8 shifts in all, a full turn
-            TRD:   begin txn = 1; tbl_c = 1; end
-            TWR:   begin txn = 1; tbl_c = 1; we_c = 1; end
-            CC1:   begin alu_st = 1; asel = AE; bsel = BP; sub = 1; end
-            CC2:   begin alu_st = 1; asel = AE; dsel = DT_; end
-            CMP1:  begin txn = 1; end
-            CMP2:  begin alu_st = 1; asel = AT; bsel = BK;
+            st[RD1]:   begin txn = 1; need_ob = 1; end
+            st[RD2]:   begin alu_st = 1; asel = AT; bsel = BK; dsel = DT_; end
+            st[QPT]:   begin alu_st = 1; asel = AT; dsel = DQ; end
+            st[PTQ]:   begin alu_st = 1; asel = AQ; dsel = DT_; end
+            st[HASH]:  begin alu_st = 1; dsel = DT_; end
+            st[HASH2]: begin alu_st = 1; end  // cur: 8 shifts in all, a full turn
+            st[TRD]:   begin txn = 1; tbl_c = 1; end
+            st[TWR]:   begin txn = 1; tbl_c = 1; we_c = 1; end
+            st[CC1]:   begin alu_st = 1; asel = AE; bsel = BP; sub = 1; end
+            st[CC2]:   begin alu_st = 1; asel = AE; dsel = DT_; end
+            st[CMP1]:  begin txn = 1; end
+            st[CMP2]:  begin alu_st = 1; asel = AT; bsel = BK;
                          dsel = ok ? DT_ : DN; end
-            MATCH: begin alu_st = 1; asel = AP; bsel = BE; sub = 1; dsel = DE; end
-            ALIGN: begin alu_st = 1; end  // cur: skip the uncompared bytes
-            FIN:   begin alu_st = 1; asel = AW; dsel = DP; end
-            E1, M1:begin alu_st = 1; asel = AQ; bsel = BP; sub = 1; dsel = DT_; end
-            E2, M2:begin alu_st = 1; asel = AT; bsel = BK; kconst = 8'd19;
+            st[MATCH]: begin alu_st = 1; asel = AP; bsel = BE; sub = 1; dsel = DE; end
+            st[ALIGN]: begin alu_st = 1; end  // cur: skip the uncompared bytes
+            st[FIN]:   begin alu_st = 1; asel = AW; dsel = DP; end
+            st[E1], st[M1]: begin alu_st = 1; asel = AQ; bsel = BP; sub = 1; dsel = DT_; end
+            st[E2], st[M2]: begin alu_st = 1; asel = AT; bsel = BK; kconst = 8'd19;
                          sub = 1; dsel = DT_; end
-            E3:    begin alu_st = 1; asel = AT; bsel = BK; kconst = 8'd15;
+            st[E3]:    begin alu_st = 1; asel = AT; bsel = BK; kconst = 8'd15;
                          need_ob = 1; ob_mode = 2'd3; ob_sat = ml_long;
                          ob_zero = !has_match; end
-            E4:    begin alu_st = 1; asel = AP; bsel = BA; sub = 1; dsel = DT_; end
-            E5:    begin alu_st = 1; asel = AT; bsel = BK; kconst = 8'd15;
+            st[E4]:    begin alu_st = 1; asel = AP; bsel = BA; sub = 1; dsel = DT_; end
+            st[E5]:    begin alu_st = 1; asel = AT; bsel = BK; kconst = 8'd15;
                          sub = 1; dsel = DT_; end
-            E6:    begin alu_st = 1; asel = AT; bsel = BK; kconst = 8'd15;
+            st[E6]:    begin alu_st = 1; asel = AT; bsel = BK; kconst = 8'd15;
                          ob_mode = 2'd3; ob_sat = ll_long; end
-            X1:    begin alu_st = 1; asel = AT; bsel = BK; kconst = 8'd255;
+            st[X1]:    begin alu_st = 1; asel = AT; bsel = BK; kconst = 8'd255;
                          sub = 1; end
-            X2:    begin alu_st = 1; asel = AT; bsel = BK; kconst = 8'd255;
+            st[X2]:    begin alu_st = 1; asel = AT; bsel = BK; kconst = 8'd255;
                          sub = 1; dsel = DT_; need_ob = 1; ob_mode = 2'd1;
                          ob_sat = 1; end
-            X3:    begin alu_st = 1; asel = AT; need_ob = 1; ob_mode = 2'd1; end
-            L0:    begin alu_st = 1; asel = AA; dsel = DT_; end
-            L1:    begin alu_st = 1; asel = AT; bsel = BP; sub = 1; end
-            L2:    begin txn = 1; need_ob = 1; end
-            L3:    begin alu_st = 1; asel = AT; bsel = BK; dsel = DT_; end
-            O1:    begin alu_st = 1; asel = AE; need_ob = 1; ob_mode = 2'd1; end
-            O2:    begin alu_st = 1; asel = AE; need_ob = 1; ob_mode = 2'd2; end
-            F1:    begin alu_st = 1; asel = AQ; dsel = DP; end
-            F2:    begin alu_st = 1; asel = AQ; dsel = DA_; end
-            DT1:   begin alu_st = 1; bsel = BK; kconst = {4'd0, ibyte[3:0]}; dsel = DA_; end
-            DT2:   begin alu_st = 1; bsel = BK; kconst = {4'd0, ibyte[7:4]}; dsel = DP; end
-            DLX, DMX:
+            st[X3]:    begin alu_st = 1; asel = AT; need_ob = 1; ob_mode = 2'd1; end
+            st[L0]:    begin alu_st = 1; asel = AA; dsel = DT_; end
+            st[L1]:    begin alu_st = 1; asel = AT; bsel = BP; sub = 1; end
+            st[L2]:    begin txn = 1; need_ob = 1; end
+            st[L3]:    begin alu_st = 1; asel = AT; bsel = BK; dsel = DT_; end
+            st[O1]:    begin alu_st = 1; asel = AE; need_ob = 1; ob_mode = 2'd1; end
+            st[O2]:    begin alu_st = 1; asel = AE; need_ob = 1; ob_mode = 2'd2; end
+            st[F1]:    begin alu_st = 1; asel = AQ; dsel = DP; end
+            st[F2]:    begin alu_st = 1; asel = AQ; dsel = DA_; end
+            st[DT1]:   begin alu_st = 1; bsel = BK; kconst = {4'd0, ibyte[3:0]}; dsel = DA_; end
+            st[DT2]:   begin alu_st = 1; bsel = BK; kconst = {4'd0, ibyte[7:4]}; dsel = DP; end
+            st[DLX], st[DMX]:
                    begin alu_st = 1; asel = AP; bsel = BK; kconst = ibyte; dsel = DP;
                          need_ib = 1; end
-            DL:    begin alu_st = 1; bsel = BK; kconst = ibyte; need_ib = 1; need_ob = 1;
+            st[DL]:    begin alu_st = 1; bsel = BK; kconst = ibyte; need_ib = 1; need_ob = 1;
                          ob_mode = 2'd1; end
-            WIN4:  begin alu_st = 1; asel = AP; bsel = BK; sub = 1; dsel = DP; end
-            DA1:   begin alu_st = 1; bsel = BK; kconst = ibyte; dsel = DE; end
-            DA2:   begin alu_st = 1; asel = AE; bsel = BK; kconst = ibyte; khi = 1; dsel = DE;
+            st[WIN4]:  begin alu_st = 1; asel = AP; bsel = BK; sub = 1; dsel = DP; end
+            st[DA1]:   begin alu_st = 1; bsel = BK; kconst = ibyte; dsel = DE; end
+            st[DA2]:   begin alu_st = 1; asel = AE; bsel = BK; kconst = ibyte; khi = 1; dsel = DE;
                          need_ib = 1; end
-            DA3:   begin alu_st = 1; asel = AW; bsel = BE; sub = 1; end
-            DM:    begin alu_st = 1; asel = AA; bsel = BK; kconst = 8'd4;
+            st[DA3]:   begin alu_st = 1; asel = AW; bsel = BE; sub = 1; end
+            st[DM]:    begin alu_st = 1; asel = AA; bsel = BK; kconst = 8'd4;
                          dsel = DP; end
-            DC:    begin alu_st = 1; asel = AW; bsel = BE; sub = 1; dsel = DT_; end
+            st[DC]:    begin alu_st = 1; asel = AW; bsel = BE; sub = 1; dsel = DT_; end
             default: begin end
         endcase
     end
 
     // ---------------- ALU ----------------
-    reg [3:0] a_n, b_n;
-    always @* begin
-        case (asel)
-            AW: a_n = W[3:0];
-            AP: a_n = P[3:0];
-            AQ: a_n = Q[3:0];
-            AE: a_n = E[3:0];
-            AA: a_n = A[3:0];
-            AT: a_n = T[3:0];
-            default: a_n = 4'd0;
-        endcase
-        case (bsel)
-            BP: b_n = P[3:0];
-            BQ: b_n = Q[3:0];
-            BE: b_n = E[3:0];
-            BA: b_n = A[3:0];
-            BK: b_n = (nc[1] != khi) ? 4'd0 : (nc[0] ? kconst[7:4] : kconst[3:0]);
-            default: b_n = 4'd0;
-        endcase
-    end
+    // asel / dsel bits: {T, A, E, Q, P, W}; bsel bits: {K, A, E, Q, P}
+    wire [3:0] k_n = (nc[1] != khi) ? 4'd0 : (nc[0] ? kconst[7:4] : kconst[3:0]);
+    wire [3:0] a_n = {4{asel[0]}} & W[3:0] | {4{asel[1]}} & P[3:0] |
+                     {4{asel[2]}} & Q[3:0] | {4{asel[3]}} & E[3:0] |
+                     {4{asel[4]}} & A[3:0] | {4{asel[5]}} & T[3:0];
+    wire [3:0] b_n = {4{bsel[0]}} & P[3:0] | {4{bsel[1]}} & Q[3:0] |
+                     {4{bsel[2]}} & E[3:0] | {4{bsel[3]}} & A[3:0] |
+                     {4{bsel[4]}} & k_n;
 
     wire       cin = (nc == 2'd0) ? sub : cy;
     wire [4:0] sum = {1'b0, a_n} + {1'b0, b_n ^ {4{sub}}} + {4'd0, cin};
@@ -246,31 +198,50 @@ module lz4_engine (
     wire       cout = sum[4];
     wire       zero = ((nc == 2'd0) ? 1'b1 : zacc) && (res == 4'd0);
 
+    // Flags of the whole op for branches, valid on its last clock.  One
+    // clock earlier nibble 3 of each ring is in bits 7:4, so its sum without
+    // carry-in is precomputed then; the carry and zero of nibbles 0..2 are
+    // in cy and zacc.  This keeps the adder out of the next-state logic.
+    wire [3:0] a3 = {4{asel[0]}} & W[7:4] | {4{asel[1]}} & P[7:4] |
+                    {4{asel[2]}} & Q[7:4] | {4{asel[3]}} & E[7:4] |
+                    {4{asel[4]}} & A[7:4] | {4{asel[5]}} & T[7:4];
+    wire [3:0] b3 = {4{bsel[0]}} & P[7:4] | {4{bsel[1]}} & Q[7:4] |
+                    {4{bsel[2]}} & E[7:4] | {4{bsel[3]}} & A[7:4] |
+                    {4{bsel[4] && khi}} & kconst[7:4];
+    wire [4:0] s3 = {1'b0, a3} + {1'b0, b3 ^ {4{sub}}};
+    reg        g3, p3, z3;   // nibble 3: carry out, sum 15, sum 0 (mod 16)
+    always @(posedge clk) begin
+        g3 <= s3[4];
+        p3 <= (s3 == 5'd15);
+        z3 <= (s3[3:0] == 4'd0);
+    end
+    wire cout_f = g3 || (p3 && cy);
+    wire zero_f = zacc && (cy ? p3 : z3);
+
     // Serial hash nibble: cur has been rotated right by 4*nc bits.
     wire [3:0] hmask = nc[1] ? (nc[0] ? 4'b0000 : 4'b0111) : 4'b1111;
     wire [3:0] hnib  = cur[3:0] ^ cur[10:7] ^ cur[16:13] ^ (cur[24:21] & hmask);
 
     // ---------------- stall / run ----------------
     wire stall = (need_ob && out_valid) || (need_ib && !in_full) ||
-                 ((state == CLR) && ps_busy);
+                 (st[CLR] && ps_busy);
     // an op starts only on nc == 0 and then runs for the whole rotation
     wire run   = (nc == 2'd0) ? (alu_st && !stall) : opr;
     wire tstrobe = ps_strobe && txn && tbl_c;
 
-    // requested one clock early: history transfers start at nc == 2,
-    // table transfers at nc == 1
-    assign ps_req   = txn && !(need_ob && out_valid) && nc == {1'b0, !tbl_c};
+    // requested one clock early: history transfers start at nc == 0,
+    // table transfers at nc == 3 (see psram_quad.v)
+    assign ps_req   = txn && !(need_ob && out_valid) && nc == {1'b1, !tbl_c};
     assign ps_we    = we_c;
     assign ps_tbl   = tbl_c;
     assign ps_anib  = T[3:0];
     assign ps_pnib  = P[3:0];
     assign ps_wbyte = (ctx == C_DEC) ? out_byte : ibyte;
 
-    assign in_ready = (state != IDLE) && (state != DONE) && !in_full && !end_flag;
-    assign done     = (state == DONE) && !out_valid;
+    assign in_ready = !st[IDLE] && !st[DONE] && !in_full && !end_flag;
+    assign done     = st[DONE] && !out_valid;
 
-    wire [3:0] dres = (state == HASH) ? hnib : res;
-    wire d_all = (dsel == DALL);
+    wire [3:0] dres = st[HASH] ? hnib : res;
 
     // cur serial input: PSRAM history reads and output bytes from the ALU
     wire ob_alu = run && (
@@ -278,10 +249,10 @@ module lz4_engine (
         (ob_mode == 2'd2 &&  nc[1]) ||
         (ob_mode == 2'd3 && nc == 2'd0));
     wire [3:0] ob_in = ob_zero ? 4'h0 : (ob_sat ? 4'hf : res);
-    wire hist_rd = ps_strobe && txn && !tbl_c && !we_c && (state != CMP1);
-    wire cur_sh = hist_rd || ob_alu || (ps_strobe && state == CMP1) ||
-                  (run && (state == HASH || state == HASH2 ||
-                           (state == ALIGN && !nc[1])));
+    wire hist_rd = ps_strobe && txn && !tbl_c && !we_c && !st[CMP1];
+    wire cur_sh = hist_rd || ob_alu || (ps_strobe && st[CMP1]) ||
+                  (run && (st[HASH] || st[HASH2] ||
+                           (st[ALIGN] && !nc[1])));
     wire [3:0] cur_top = hist_rd ? ps_sd_in : (ob_alu ? ob_in : cur[3:0]);
     assign out_byte = cur[31:24];
 
@@ -289,13 +260,13 @@ module lz4_engine (
     wire ib_ff = (ibyte == 8'hff);
 
     // ring top-nibble inputs
-    wire [3:0] w_top = (run && (dsel == DW  || d_all)) ? dres : W[3:0];
-    wire [3:0] p_top = (run && (dsel == DP  || d_all)) ? dres : P[3:0];
-    wire [3:0] q_top = (run && (dsel == DQ  || d_all)) ? dres : Q[3:0];
-    wire [3:0] e_top = (run && (dsel == DE  || d_all)) ? dres :
+    wire [3:0] w_top = (run && dsel[0]) ? dres : W[3:0];
+    wire [3:0] p_top = (run && dsel[1]) ? dres : P[3:0];
+    wire [3:0] q_top = (run && dsel[2]) ? dres : Q[3:0];
+    wire [3:0] e_top = (run && dsel[3]) ? dres :
                        (tstrobe && !we_c) ? ps_sd_in : E[3:0];
-    wire [3:0] a_top = (run && (dsel == DA_ || d_all)) ? dres : A[3:0];
-    wire [3:0] t_top = (run && (dsel == DT_ || d_all)) ? dres : T[3:0];
+    wire [3:0] a_top = (run && dsel[4]) ? dres : A[3:0];
+    wire [3:0] t_top = (run && dsel[5]) ? dres : T[3:0];
 
     always @(posedge clk) begin
         W <= {w_top, W[15:4]};
@@ -307,81 +278,84 @@ module lz4_engine (
     end
     // cur doubles as the output byte register: out_byte = cur[31:24].
     // Window loads, compares and the hash only run while out_valid is 0.
-    lz4_ffm #(32) ff_cur (.clk(clk), .en(cur_sh), .d({cur_top, cur[31:4]}),
-                          .q(cur));
-    lz4_ffm #(2) ff_fl (.clk(clk), .en(run), .d({cout, zero}), .q({cy, zacc}));
+    always @(posedge clk) begin
+        if (cur_sh) cur <= {cur_top, cur[31:4]};
+        if (run) {cy, zacc} <= {cout, zero};
+    end
 
     // ---------------- sequencer ----------------
-    // Default successor is state + 1; `br` selects an explicit target.
-    wire wait_st = (state == DT) || (state == DA);
-    wire step = alu_st ? (run && last) :
-                txn    ? ps_done :
-                wait_st && (eof || in_full);
-    reg       br;
-    reg [5:0] tgt;
-    reg       err;
+    // The successor of state X is X + 1 unless X branches (br): then `tgt`
+    // names it, fall-through included.  br depends on the state alone, so
+    // the late ALU flags (cout, zero) only reach the few target bits they
+    // choose between.  ALU states step when their op ends (opr is only set
+    // by an ALU state, and is clear again when the next state begins).
+    wire wait_st = st[DT] || st[DA];
+    wire step = (opr && last) || (txn && ps_done) ||
+                (wait_st && (end_flag || in_full));   // eof or a byte
+    reg          br;
+    reg [NS-1:0] tgt;
+    reg          err;
     always @* begin
-        br = 1'b0; tgt = CHK1; err = 1'b0;
-        case (state)
-            CLR:   if (ctx == C_DEC) begin br = 1; tgt = DT; end
-            CHK1:  if (in_full) begin br = 1; tgt = WIN1; end
-            CHK2:  begin br = 1;
-                       if (cout) tgt = (ctx == C_ADV) ? ADVP : SETPT;
-                       else if (eof) tgt = has_match ? E1 : FIN;
-                       else tgt = CHK1;
-                   end
-            WIN3:  begin err = cout; if (ctx != C_DEC) br = 1; end
-            RD2:   if (bc != 2'd3) begin br = 1; tgt = RD1; end
-                   else if (has_match) begin br = 1; tgt = PTQ; end
-            QPT:   if (has_match) begin br = 1; tgt = ok ? CHK1 : E1; end
-            CC1:   if (cout) br = 1;
-            CMP2:  begin br = 1;
-                       if (has_match) tgt = (ok && bc != 2'd3) ? CMP1 : QPT;
-                       else if (!ok) tgt = (bc == 2'd3) ? CHK1 : ALIGN;
-                       else tgt = (bc == 2'd3) ? MATCH : CMP1;
-                   end
-            ALIGN: begin br = 1; tgt = (bc == 2'd3) ? CHK1 : ALIGN; end
-            MATCH: br = 1;
-            PTQ:   begin br = 1; tgt = CMP1; end
-            E6:    if (ll_long) begin br = 1; tgt = X1; end
-            L1:    if (zero) begin br = 1; tgt = has_match ? O1 : DONE; end
-            L2:    if (ctx == C_DEC) begin br = 1; tgt = WIN1; end
-            L3:    begin br = 1; tgt = L1; end
-            O2:    if (!ml_long) begin br = 1; tgt = F1; end
-            X1:    if (!cout) begin br = 1; tgt = X3; end
-            X2:    begin br = 1; tgt = X1; end
-            X3:    begin br = 1; tgt = ll_long ? L0 : F1; end
-            F2:    br = 1;
-            DT:    if (eof) begin br = 1; tgt = DONE; end
-            DT2:   begin br = 1;
-                       tgt = zero ? DA : ((ibyte[7:4] == 4'hf) ? DLX : DL);
-                   end
-            DLX:   begin err = cout; br = 1; tgt = ib_ff ? DLX : DL; end
-            WIN4:  begin br = 1;
-                       tgt = zero ? (dcopy ? DT : DA) : (dcopy ? DC : DL);
-                   end
-            DA:    if (eof) begin br = 1; tgt = DONE; end
-            DA2:   err = zero;
-            DA3:   err = !cout;
+        br = 1'b1; tgt = {NS{1'bx}}; err = 1'b0;
+        (* parallel_case *) case (1'b1)
+            st[CLR]:   tgt = (ctx == C_DEC) ? oh(DT) : oh(CHK1);
+            st[CHK1]:  tgt = in_full ? oh(WIN1) : oh(CHK2);
+            st[CHK2]:  tgt = cout_f ? ((ctx == C_ADV) ? oh(ADVP) : oh(SETPT)) :
+                             eof  ? (has_match ? oh(E1) : oh(FIN)) : oh(CHK1);
+            st[WIN3]:  begin err = cout_f;
+                           tgt = (ctx == C_DEC) ? oh(WIN4) : oh(CHK1); end
+            st[RD2]:   tgt = (bc != 2'd3) ? oh(RD1) :
+                             has_match ? oh(PTQ) : oh(QPT);
+            st[QPT]:   tgt = !has_match ? oh(HASH) : ok ? oh(CHK1) : oh(E1);
+            st[CC1]:   tgt = cout_f ? oh(CHK1) : oh(CC2);
+            st[CMP2]:  tgt = has_match ? ((ok && bc != 2'd3) ? oh(CMP1) : oh(QPT)) :
+                             !ok ? ((bc == 2'd3) ? oh(CHK1) : oh(ALIGN)) :
+                             (bc == 2'd3) ? oh(MATCH) : oh(CMP1);
+            st[ALIGN]: tgt = (bc == 2'd3) ? oh(CHK1) : oh(ALIGN);
+            st[MATCH]: tgt = oh(CHK1);
+            st[PTQ]:   tgt = oh(CMP1);
+            st[E6]:    tgt = ll_long ? oh(X1) : oh(L0);
+            st[L1]:    tgt = !zero_f ? oh(L2) : has_match ? oh(O1) : oh(DONE);
+            st[L2]:    tgt = (ctx == C_DEC) ? oh(WIN1) : oh(L3);
+            st[L3]:    tgt = oh(L1);
+            st[O2]:    tgt = ml_long ? oh(M1) : oh(F1);
+            st[X1]:    tgt = cout_f ? oh(X2) : oh(X3);
+            st[X2]:    tgt = oh(X1);
+            st[X3]:    tgt = ll_long ? oh(L0) : oh(F1);
+            st[F2]:    tgt = oh(CHK1);
+            st[DT]:    tgt = eof ? oh(DONE) : oh(DT1);
+            st[DT2]:   tgt = zero_f ? oh(DA) : (ibyte[7:4] == 4'hf) ? oh(DLX) : oh(DL);
+            st[DLX]:   begin err = cout_f; tgt = ib_ff ? oh(DLX) : oh(DL); end
+            st[WIN4]:  tgt = zero_f ? (dcopy ? oh(DT) : oh(DA)) :
+                                    (dcopy ? oh(DC) : oh(DL));
+            st[DA]:    tgt = eof ? oh(DONE) : oh(DA1);
             // at nc == 3 the rings have rotated by three nibbles, so the
             // token's match nibble (A nibble 0) sits in A[7:4]
-            DM:    if (A[7:4] != 4'hf) begin br = 1; tgt = DC; end
-            DMX:   begin err = cout; br = 1; tgt = ib_ff ? DMX : DC; end
-            DC:    begin br = 1; tgt = L2; end
-            default: begin end
+            st[DM]:    tgt = (A[7:4] != 4'hf) ? oh(DC) : oh(DMX);
+            st[DMX]:   begin err = cout_f; tgt = ib_ff ? oh(DMX) : oh(DC); end
+            st[DC]:    tgt = oh(L2);
+            st[DA2]:   begin br = 1'b0; err = zero_f; end
+            st[DA3]:   begin br = 1'b0; err = !cout_f; end
+            default:   br = 1'b0;
         endcase
     end
-    // eof while waiting for a byte that must arrive is an error immediately
+    // An error stops the job: DONE follows one clock later.  Waiting with
+    // eof for a byte that must arrive is an error at once.
     wire err_now = (err && step) || (need_ib && eof);
+
+    always @(posedge clk or negedge rst_n)
+        if (!rst_n)     st <= oh(IDLE);
+        else if (start) st <= oh(CLR);
+        else if (error) st <= oh(DONE);
+        else if (step)  st <= br ? tgt : st << 1;
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            state <= IDLE;
             nc <= 2'd0; opr <= 1'b0;
             in_full <= 1'b0; end_flag <= 1'b0; out_valid <= 1'b0;
             error <= 1'b0;
         end else if (start) begin
-            state <= CLR; nc <= nc + 2'd1; opr <= 1'b0;
+            nc <= nc + 2'd1; opr <= 1'b0;
             in_full <= 1'b0; end_flag <= 1'b0; out_valid <= 1'b0;
             error <= 1'b0;
         end else begin
@@ -390,18 +364,17 @@ module lz4_engine (
             nc <= nc + 2'd1;
             opr <= run && !last;
 
-            if (err_now) begin
-                error <= 1'b1;
-                state <= DONE;
+            if (err_now) error <= 1'b1;
+            if (error) begin
+                opr <= 1'b0;
             end else if (step) begin
-                state <= br ? tgt : state + 6'd1;
-                case (state)
-                    DT2, DLX, DMX, DL, DA1, DA2: in_full <= 1'b0;
-                    WIN3: if (ctx != C_DEC) in_full <= 1'b0;
+                (* parallel_case *) case (1'b1)
+                    st[DT2], st[DLX], st[DMX], st[DL], st[DA1], st[DA2]: in_full <= 1'b0;
+                    st[WIN3]: if (ctx != C_DEC) in_full <= 1'b0;
                     default: begin end
                 endcase
-                case (state)
-                    E6, X2, X3, L2, O1, O2, DL: out_valid <= 1'b1;
+                (* parallel_case *) case (1'b1)
+                    st[E6], st[X2], st[X3], st[L2], st[O1], st[O2], st[DL]: out_valid <= 1'b1;
                     default: begin end
                 endcase
             end
@@ -415,23 +388,23 @@ module lz4_engine (
         if (start) begin
             ctx <= mode ? C_DEC : C_LOAD;
         end else begin
-            if (ps_strobe && state == CMP1 && ps_sd_in != cur[3:0]) ok <= 1'b0;
-            if (step && !err_now) begin
-                case (state)
-                    SETPT: bc <= (ctx == C_ADV) ? 2'd3 : 2'd0;
-                    RD2, CMP2, ALIGN: bc <= bc + 2'd1;
-                    PTQ, CC2: begin bc <= 2'd0; ok <= 1'b1; end
+            if (ps_strobe && st[CMP1] && ps_sd_in != cur[3:0]) ok <= 1'b0;
+            if (step) begin
+                (* parallel_case *) case (1'b1)
+                    st[SETPT]: bc <= (ctx == C_ADV) ? 2'd3 : 2'd0;
+                    st[RD2], st[CMP2], st[ALIGN]: bc <= bc + 2'd1;
+                    st[PTQ], st[CC2]: begin bc <= 2'd0; ok <= 1'b1; end
                     default: begin end
                 endcase
-                case (state)
-                    CC1: ctx <= C_ADV;
-                    MATCH: ctx <= C_EXT;
-                    F2: ctx <= C_LOAD;
-                    E2: ml_long <= cout;
-                    E5: ll_long <= cout;
-                    X3: ll_long <= 1'b0;  // X1-X3 next extend the match length
-                    DT2: dcopy <= 1'b0;
-                    DM: dcopy <= 1'b1;
+                (* parallel_case *) case (1'b1)
+                    st[CC1]: ctx <= C_ADV;
+                    st[MATCH]: ctx <= C_EXT;
+                    st[F2]: ctx <= C_LOAD;
+                    st[E2]: ml_long <= cout_f;
+                    st[E5]: ll_long <= cout_f;
+                    st[X3]: ll_long <= 1'b0;  // X1-X3 next extend the match length
+                    st[DT2]: dcopy <= 1'b0;
+                    st[DM]: dcopy <= 1'b1;
                     default: begin end
                 endcase
             end

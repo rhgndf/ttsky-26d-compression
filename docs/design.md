@@ -7,8 +7,8 @@ itself only holds pointers, a 4-byte window and control state.
 
 ```
 host SPI ──► spi_slave ──► lz4_engine ──► psram_quad ──► PSRAM (QSPI Pmod, RAM A)
-            (status/data)   (codec FSM,     (1-4-4 quad
-                             nibble ALU)     SPI, clk/3)
+            (status/data)   (codec FSM,     (QPI 4-4-4,
+                             nibble ALU)     clk/3)
 ```
 
 ## Pins
@@ -40,22 +40,29 @@ most clk/8).
 
 A 5-bit counter counts rises; it is cleared while CS_n is high and stops at 16. Only the command
 bits that are used are kept: START and MODE are captured on rises 1–2, END, POP and PUSH on rises
-6–8. START takes effect on the 8th rise, the others on the 16th, gated by `in_ready` / `out_valid`
-as sampled when CS_n fell (the snapshot follows the flags while CS_n is high and holds while it is
-low). The data bits of an accepted PUSH shift straight into the engine's input
-byte register. MISO returns the status byte, then the output byte (or zero if `out_valid` was not
-set). None of these flops needs a reset.
+6–8. START takes effect one clock after the 8th rise, the others on the 16th, gated by `in_ready` /
+`out_valid` as sampled when CS_n fell (the snapshot follows the flags while CS_n is high and holds
+while it is low). The data bits of an accepted PUSH shift straight into the engine's input byte
+register. MISO returns the status byte, then the output byte (or zero if `out_valid` was not set).
+None of these flops needs a reset.
 
 ## PSRAM controller (`psram_quad.v`)
 
-The APS6404L stays in its power-up SPI mode. Every transfer is one 1-4-4 command:
+The APS6404L runs in QPI mode: command, address and data all use SD[3:0]. The first START after
+reset switches it over by sending `0xF5` in QPI form (leave QPI mode; a chip still in SPI mode sees
+an incomplete command and ignores it), then `0x35` on SD0 in SPI form (enter QPI mode). This works
+whatever mode an earlier run left the chip in, and since START is only allowed 150 µs after
+power-up, the chip is ready for it. Every transfer after that is one QPI command:
 
 | SCK cycles | content |
 |---|---|
-| 0–7 | command on SD0: `0xEB` quad read or `0x38` quad write |
-| 8–13 | 24-bit address on SD[3:0], most significant nibble first |
-| 14–19 | wait cycles (reads only) |
+| 0–1 | command: `0xEB` quad read or `0x38` quad write |
+| 2–7 | 24-bit address, most significant nibble first |
+| 8–13 | wait cycles (reads only) |
 | then | 2 data nibbles (history byte) or 4 (hash-table entry) |
+
+A history-byte read takes 16 SCK cycles, six fewer than the same read in SPI mode (1-4-4), whose
+command takes eight cycles on SD0.
 
 SCK is clk/3: one clock low, two clocks high. Outgoing nibbles are registered at the falling edge;
 read data is sampled one clock after the rising edge, in the middle of its valid window, so no
@@ -99,10 +106,15 @@ hash only run while no output byte is pending. The hash
 `(x ^ x>>7 ^ x>>13 ^ x>>21) & 0xffff` of the little-endian window is computed one nibble per clock
 from taps on `cur` while it rotates.
 
-The sequencer is a 6-bit state register with "next state = state + 1" as the default and explicit
-branches. ALU states advance after their last nibble, transfer states on `ps_done`. States that
-produce an output byte wait while `out_valid` is set; states that consume an input byte wait for
-`in_full`.
+The sequencer is one-hot (57 states) with "next state = state + 1" as the default and explicit
+branches. Whether a state branches depends on the state alone; the ALU flags only choose between
+its targets, and they arrive early: one clock before an op ends, nibble 3 of both operands is
+already in bits 7:4 of their registers, so its carry-out, sum-is-15 and sum-is-0 are computed and
+registered then. On the last clock they combine with the carry and zero of nibbles 0–2, so no adder
+sits in the next-state logic. The per-state control signals (operand and destination selects,
+transfer type, waits) are ORs of state bits. ALU states advance after their last nibble, transfer
+states on `ps_done`. States that produce an output byte wait while `out_valid` is set; states that
+consume an input byte wait for `in_full`. An error sets `error`, and DONE follows one clock later.
 
 ### Compression
 
@@ -149,7 +161,9 @@ input.
 ## Verification
 
 `test/test.py` (cocotb, Icarus) drives the SPI host protocol against `test/ly68l6400_model.v`, a
-vendored PSRAM model adapted to the 1-4-4 commands. It checks:
+vendored PSRAM model adapted to the SPI/QPI mode switch and the QPI commands. The model stops the
+simulation on any other command and on an access within 150 µs of power-up. The tests reset the
+design between test cases but not the model, so the QPI setup runs from both modes. It checks:
 
 - compression of 26 inputs (empty, runs, zeros, random, repeats, text, long matches) byte-for-byte
   against `test/golden.py`, plus round-trips through the `lz4` library;
@@ -168,14 +182,17 @@ uses the same tests with fixed vectors of at most 256 bytes and fewer, shorter r
 
 ## Area
 
-On gf180mcuD (`gf180mcu_fd_sc_mcu7t5v0`, 3.3 V) synthesis gives about 26.9k µm² (189 flip-flops),
-52% of the 52k µm² 1×1 core. Placement and timing repair bring it to about 42.6k µm² (82%); the
+On gf180mcuD (`gf180mcu_fd_sc_mcu7t5v0`, 3.3 V) synthesis gives about 31.8k µm² (249 flip-flops),
+61% of the 52k µm² 1×1 core. Placement and timing repair bring it to about 40.6k µm² (78%); the
 design routes without congestion. The main savings come from the nibble-serial datapath (one 4-bit
-adder), free-running registers without enables, and keeping all bulk state in the PSRAM.
+adder), free-running registers without enables, and keeping all bulk state in the PSRAM. The
+one-hot sequencer has more flip-flops than a binary one but less decode logic and timing repair.
 
-Timing at 50 MHz: about +3 ns setup slack at the typical corner, no hold buffers needed. The slow
-corner (125 °C, 3.0 V) misses by about 14 ns, i.e. about 29 MHz worst case.
+Timing at 50 MHz: about +7 ns setup slack at the typical corner, no hold buffers needed. The slow
+corner (125 °C, 3.0 V) misses by about 3.4 ns (4.1 ns with maximum parasitics), i.e. about 42 MHz
+worst case. Closing it would take pipelining the ALU operands; registering the control signals
+instead gained only about 0.5 ns for 3–4k µm².
 
-Speed is limited by the host: the engine needs about 140 clocks per input byte when compressing and
-about 40 per compressed byte when decompressing, while one SPI transaction at clk/8 takes over 128
-clocks.
+Speed is limited by the host: the engine needs about 85–105 clocks per input byte when compressing
+(text to random data) and about 30 per compressed byte when decompressing, while one SPI
+transaction at clk/8 takes over 128 clocks.

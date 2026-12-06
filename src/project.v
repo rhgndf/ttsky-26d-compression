@@ -92,6 +92,7 @@ module tt_um_rhgndf_lz4 (
     psram_quad psram (
         .clk(clk),
         .rst_n(rst_n),
+        .start(start),
         .req(ps_req),
         .we(ps_we),
         .tbl(ps_tbl),

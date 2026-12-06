@@ -17,9 +17,9 @@ produced by any LZ4 encoder. A block is at most 65,535 bytes.
 
 The history buffer and a 64K-entry hash table live in an external quad-SPI
 PSRAM (RAM A on the [QSPI Pmod](https://github.com/mole99/qspi-pmod),
-APS6404L) on the bidirectional pins. The PSRAM stays in its power-up SPI mode
-and is accessed with the 1-4-4 quad read (0xEB) and quad write (0x38)
-commands at SCK = clk/3, so it needs no initialization.
+APS6404L) on the bidirectional pins. The first block after reset switches the
+PSRAM to QPI mode; all accesses then use the 4-4-4 quad read (0xEB) and quad
+write (0x38) commands at SCK = clk/3.
 
 To fit a 1x1 tile the codec is nibble-serial. All 16-bit pointers are
 registers that rotate by one nibble every clock and share a single 4-bit
