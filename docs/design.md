@@ -190,18 +190,17 @@ uses the same tests with fixed vectors of at most 256 bytes and fewer, shorter r
 ## Area
 
 On gf180mcuD (`gf180mcu_fd_sc_mcu7t5v0`, 3.3 V) synthesis gives about 33.9k µm² (282 flip-flops),
-65% of the 52k µm² 1×1 core. Placement and timing repair bring it to about 42.0k µm² (81%); the
+65% of the 52k µm² 1×1 core. Placement and timing repair bring it to about 41.1k µm² (79%); the
 design routes without congestion. The main savings come from the nibble-serial datapath (one 4-bit
 adder), free-running registers without enables, and keeping all bulk state in the PSRAM. The
 one-hot sequencer, the two ALU stages and a few registered copies of busy signals (`op_end` /
 `op_stay`, `nc2` / `nc3`, `cur_rot`, the PSRAM's `fin` and `oe`) add flip-flops but keep the logic
 between them short.
 
-Timing at 50 MHz: about +7 ns setup slack at the typical corner, no hold buffers needed. The slow
-corner (125 °C, 3.0 V) misses by about 2.3 ns (1.8 ns with nominal parasitics), i.e. about 45 MHz
-worst case. Most of that is the resizer using `dlyb_1` delay cells as fanout and input buffers,
-which cost 3.5–7 ns each at that corner; with them excluded from placement and routing
-(`EXTRA_EXCLUDED_CELLS`), all corners pass with at least +1.2 ns.
+Timing at 50 MHz: about +8 ns setup slack at the typical corner and +1.2 ns at the slow corner
+(125 °C, 3.0 V), no hold buffers needed. `src/config.json` keeps the `dly*` delay cells out of
+placement and routing (`EXTRA_EXCLUDED_CELLS`): the resizer otherwise uses `dlyb_1` as a fanout and
+input buffer, at 3.5–7 ns each at the slow corner, and the slow corner then misses by about 2.3 ns.
 
 Speed is limited by the host: the engine needs about 85–105 clocks per input byte when compressing
 (text to random data) and about 30 per compressed byte when decompressing, while one SPI
