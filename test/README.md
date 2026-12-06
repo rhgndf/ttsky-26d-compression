@@ -52,9 +52,10 @@ make COCOTB_TEST_FILTER=random_vectors_test LZ4_RANDOM_SEED=1234
 make COCOTB_TEST_FILTER=random_vectors_test LZ4_RANDOM_CASES=20 LZ4_RANDOM_MAX_LEN=4000
 ```
 
-The PSRAM model's read-data delay is set per reset in `test.py`
-(`reset_design`): `codec_test` decompresses with 3 ns, everything else uses
-18 ns.
+The PSRAM model's read-data delay is set for each job (`run_job`,
+`read_delay_ns`): `codec_test` compresses with 18 ns and decompresses with
+3 ns, `random_vectors_test` picks one of the two per case.  A job fails if no
+command takes effect for `JOB_STALL_CLOCKS` clocks (default 50000).
 
 ## How to view the waveform file
 

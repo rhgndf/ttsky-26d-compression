@@ -39,8 +39,7 @@ def packbits(data):
     return out
 
 def load(p): return open(p, 'rb').read()[:65535]
-HERE = os.path.dirname(os.path.abspath(__file__))
-SRC = os.path.join(HERE, '..', 'src')
+SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'src')
 corpora = {
     'GPL-3 text': load('/usr/share/common-licenses/GPL-3'),
     'Verilog src': b''.join(load(f) for f in sorted(glob.glob(os.path.join(SRC, '*.v'))))[:65535],
