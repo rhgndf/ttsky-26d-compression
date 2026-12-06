@@ -90,9 +90,13 @@ the bottom. All arithmetic uses one 4-bit adder:
 res = a_nibble + (b_nibble ^ {4{sub}}) + carry_in
 ```
 
-An ALU op starts at `nc == 0` and lasts one rotation (four clocks). The destination register takes
-`res` in its top nibble; carry and zero flags are valid on the last clock. Operand B can also be a
-small constant (1, 4, 9, 12, 15, 19, 255) or the input byte.
+An ALU op starts at `nc == 0` and takes one nibble per clock for one rotation (four clocks). It has
+two stages: stage 1 registers the selected operand nibbles from the bottom of the rings, and stage
+2 adds them one clock later, when that nibble has moved to the top of its ring, and writes the sum
+into the destination register at bits 11:8, where the nibble goes next. So the operand select logic
+and the adder each get a full clock, and an op's last nibble lands on the first clock of the next
+state, before anything reads it. Operand B can also be a small constant (1, 4, 9, 12, 15, 19, 255)
+or the input byte.
 
 The PSRAM controller takes one nibble every three clocks. Because 3 and 4 are coprime, sampling a
 rotating register once per SCK cycle walks through its nibbles from most to least significant. The
@@ -107,14 +111,17 @@ hash only run while no output byte is pending. The hash
 from taps on `cur` while it rotates.
 
 The sequencer is one-hot (57 states) with "next state = state + 1" as the default and explicit
-branches. Whether a state branches depends on the state alone; the ALU flags only choose between
-its targets, and they arrive early: one clock before an op ends, nibble 3 of both operands is
-already in bits 7:4 of their registers, so its carry-out, sum-is-15 and sum-is-0 are computed and
-registered then. On the last clock they combine with the carry and zero of nibbles 0–2, so no adder
-sits in the next-state logic. The per-state control signals (operand and destination selects,
-transfer type, waits) are ORs of state bits. ALU states advance after their last nibble, transfer
-states on `ps_done`. States that produce an output byte wait while `out_valid` is set; states that
-consume an input byte wait for `in_full`. An error sets `error`, and DONE follows one clock later.
+branches. Each state ends on the condition of its class: ALU states on the last clock of their op
+(a registered `op_end`), transfer states on `ps_done`, DT and DA when a byte or EOF is there. So
+the next-state logic is a short AND-OR per state bit, with no single "step" signal fanning out to
+all of them. Whether a state branches depends on the state alone; the ALU flags only choose between
+its targets, and they are ready early: nibble 3's operands are picked from bits 11:8 two clocks
+before the op ends and summed one clock before, and on the last clock nibble 2's stage-2 operands
+are summed without carry in, so the carry from nibbles 0–1 only enters at the end (carry
+lookahead). The per-state control signals (operand and destination selects, transfer type, waits)
+are ORs of state bits. States that produce an output byte wait while `out_valid` is set; states
+that consume an input byte wait for `in_full`. An error sets `error`, and DONE follows one clock
+later.
 
 ### Compression
 
@@ -182,16 +189,19 @@ uses the same tests with fixed vectors of at most 256 bytes and fewer, shorter r
 
 ## Area
 
-On gf180mcuD (`gf180mcu_fd_sc_mcu7t5v0`, 3.3 V) synthesis gives about 31.8k µm² (249 flip-flops),
-61% of the 52k µm² 1×1 core. Placement and timing repair bring it to about 40.6k µm² (78%); the
+On gf180mcuD (`gf180mcu_fd_sc_mcu7t5v0`, 3.3 V) synthesis gives about 33.9k µm² (282 flip-flops),
+65% of the 52k µm² 1×1 core. Placement and timing repair bring it to about 42.0k µm² (81%); the
 design routes without congestion. The main savings come from the nibble-serial datapath (one 4-bit
 adder), free-running registers without enables, and keeping all bulk state in the PSRAM. The
-one-hot sequencer has more flip-flops than a binary one but less decode logic and timing repair.
+one-hot sequencer, the two ALU stages and a few registered copies of busy signals (`op_end` /
+`op_stay`, `nc2` / `nc3`, `cur_rot`, the PSRAM's `fin` and `oe`) add flip-flops but keep the logic
+between them short.
 
 Timing at 50 MHz: about +7 ns setup slack at the typical corner, no hold buffers needed. The slow
-corner (125 °C, 3.0 V) misses by about 3.4 ns (4.1 ns with maximum parasitics), i.e. about 42 MHz
-worst case. Closing it would take pipelining the ALU operands; registering the control signals
-instead gained only about 0.5 ns for 3–4k µm².
+corner (125 °C, 3.0 V) misses by about 2.3 ns (1.8 ns with nominal parasitics), i.e. about 45 MHz
+worst case. Most of that is the resizer using `dlyb_1` delay cells as fanout and input buffers,
+which cost 3.5–7 ns each at that corner; with them excluded from placement and routing
+(`EXTRA_EXCLUDED_CELLS`), all corners pass with at least +1.2 ns.
 
 Speed is limited by the host: the engine needs about 85–105 clocks per input byte when compressing
 (text to random data) and about 30 per compressed byte when decompressing, while one SPI

@@ -46,6 +46,8 @@ module psram_quad (
     reg [4:0] n;       // during SCK cycle k, n = k + 1; 24..27 in the gap
     reg [1:0] ph;      // clock within the SCK cycle: 00, 01, 11
     reg [1:0] init;    // 0: send 0xF5, 1: send 0x35, 2: QPI mode
+    reg       started; // a job has started since reset: set up QPI mode
+    reg       oe;      // driving SD: command, address, write data
     wire      ready = init[1];
     wire      gap = n[4] && n[3] && !act;  // CS_n high after the transfer
 
@@ -55,13 +57,18 @@ module psram_quad (
     always @(posedge clk)
         busy <= act || gap || !ready;
 
-    wire go      = !act && !gap && (req || (!ready && (start || init[0])));
-    wire cyc_end = act && ph[1];
-    wire load    = go || cyc_end;
+    always @(posedge clk or negedge rst_n)
+        if (!rst_n)     started <= 1'b0;
+        else if (start) started <= 1'b1;
+
+    wire go = !act && !gap && (req || (!ready && started));
 
     // last cycle: 8 + data nibbles (2 history, 4 table), + 6 wait for reads;
-    // the two setup commands have no address or data
-    wire fin = n == (!ready ? (init[0] ? 5'd8 : 5'd2) :
+    // the two setup commands have no address or data.  Registered: it is
+    // used at the end of a cycle, and n is steady for the two clocks before.
+    reg fin;
+    always @(posedge clk)
+        fin <= n == (!ready ? (init[0] ? 5'd8 : 5'd2) :
                      we     ? (tbl ? 5'd12 : 5'd10) : (tbl ? 5'd18 : 5'd16));
 
     // nibble for cycle k = n
@@ -79,8 +86,7 @@ module psram_quad (
             nib = tbl ? pnib : (n[0] ? wbyte[7:4] : wbyte[3:0]);
     end
 
-    // drive command and address (cycles 0..7 = n 1..8) and write data
-    assign sd_oe = {4{act && (we || !ready || n <= 5'd8)}};
+    assign sd_oe = {4{oe}};
 
     // read data cycles k >= 14 (n >= 15), sampled one clock after SCK rises
     // (ph == 01); registered from the clock before, which has the same n
@@ -90,12 +96,6 @@ module psram_quad (
     always @(posedge clk)
         done <= gap && n == 5'd26;
 
-    always @(posedge clk) begin
-        // also loaded during reset so the pins never float to X in simulation
-        if (load || !rst_n)
-            sd_out <= nib;
-    end
-
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             act <= 1'b0;
@@ -103,9 +103,14 @@ module psram_quad (
             ph <= 2'd0;
             init <= 2'd0;
             psram_cs_n <= 1'b1;
+            sd_out <= 4'd0;
+            oe <= 1'b0;
         end else if (act) begin
             ph <= ph[1] ? 2'd0 : {ph[0], 1'b1};
-            if (ph[1]) begin
+            if (ph[1]) begin          // end of a cycle: next nibble
+                sd_out <= nib;
+                // drive command and address (cycles 0..7 = n 1..8) and write data
+                oe <= !fin && (we || !ready || n < 5'd8);
                 n <= fin ? 5'd24 : n + 5'd1;
                 if (fin) begin
                     act <= 1'b0;
@@ -117,6 +122,8 @@ module psram_quad (
             psram_cs_n <= 1'b1;
             n <= done ? 5'd0 : n + 5'd1;
         end else if (go) begin
+            sd_out <= nib;
+            oe <= 1'b1;
             act <= 1'b1;
             psram_cs_n <= 1'b0;
             n <= 5'd1;
