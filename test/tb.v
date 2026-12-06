@@ -18,7 +18,7 @@ module tb;
 
     assign host_sd = {uio_out[5], uio_out[4], uio_out[2], uio_out[1]};
     assign host_sd_oe = {uio_oe[5], uio_oe[4], uio_oe[2], uio_oe[1]};
-    // PSRAM read-data delay (pad + board); test.py sets it at each reset
+    // PSRAM read-data delay (pad + board); test.py sets it for each job
     integer psram_read_delay_ns = 18;
     always @(psram_sd_raw)
         psram_sd_delayed <= #(psram_read_delay_ns) psram_sd_raw;
@@ -64,6 +64,13 @@ module tb;
         .spi_sin(psram_sd_bus),
         .spi_sout(psram_sd_raw)
     );
+
+    // clocks in which no status pin is set: the engine is busy and the host
+    // can do nothing (test.py takes differences across a job)
+    integer blocked_cycles = 0;
+    always @(posedge clk)
+        if (uo_out[4:1] == 4'b0000)
+            blocked_cycles <= blocked_cycles + 1;
 
 `ifndef __pnr__
     initial begin

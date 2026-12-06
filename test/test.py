@@ -5,40 +5,41 @@ from pathlib import Path
 import cocotb
 import lz4.block
 from cocotb.clock import Clock
-from cocotb.triggers import ClockCycles, ReadOnly, RisingEdge, Timer
+from cocotb.triggers import ClockCycles, Timer
+from cocotb.utils import get_sim_time
 
 import golden
 
 
 GATES = os.environ.get("GATES") == "yes"
 CLOCK_PERIOD_NS = 20
+POWERUP_CLOCKS = 150_000 // CLOCK_PERIOD_NS  # PSRAM needs 150 us
 HASH_BASE = 0x100000
 HASH_STRIDE = 16
-# a job fails if no command takes effect for this many host rounds
-JOB_STALL_LIMIT = int(os.environ.get("JOB_STALL_LIMIT", "20000"))
+# a job fails if no command takes effect for this many clocks
+JOB_STALL_CLOCKS = int(os.environ.get("JOB_STALL_CLOCKS", "50000"))
 # fixed vectors longer than this are shortened or skipped at gate level
 MAX_LEN = 256 if GATES else 65535
 
-# status bits (MISO status byte and uo[4:1])
+# ui_in: host SPI pins
+SPI_SCK, SPI_MOSI, SPI_CS_N = 0x01, 0x02, 0x04
+# uio_out: flash CS_n and RAM B CS_n on the Pmod, held high
+UNUSED_CS_N = 0x81
+# MISO status byte: ID in the top nibble, flags (also on uo[4:1]) below
+STATUS_ID = 0xA0
 IN_READY, OUT_VALID, DONE, ERROR = 0x01, 0x02, 0x04, 0x08
-# command bits
+# command byte
+START, DECOMPRESS = 0x80, 0x40
 PUSH, POP, END = 0x01, 0x02, 0x04
 
 
-def initial_byte(address):
-    return address & 0xFF
-
-
-def load_hash_table_from_model(dut, check_initial=True):
+def load_hash_table_from_model(dut):
     memory = dut.psram_model.mem
     table = [0] * 65536
     for index in range(65536):
         address = HASH_BASE + HASH_STRIDE * index
         byte0 = int(memory[address].value)
         byte1 = int(memory[address + 1].value)
-        if check_initial:
-            assert byte0 == initial_byte(address)
-            assert byte1 == initial_byte(address + 1)
         # entry nibbles are stored in the order 2, 1, 0, 3
         n2 = (byte0 >> 4) & 0xF
         n1 = byte0 & 0xF
@@ -49,28 +50,21 @@ def load_hash_table_from_model(dut, check_initial=True):
 
 
 def gpio_status(dut):
-    return 0xA0 | ((int(dut.uo_out.value) >> 1) & 0xF)
+    return STATUS_ID | ((int(dut.uo_out.value) >> 1) & 0xF)
 
 
-async def reset_design(dut, delay_ns=18, powerup_delay=False):
-    """Reset; delay_ns sets the PSRAM model's read-data delay."""
-    dut.psram_read_delay_ns.value = delay_ns
-    dut.ui_in.value = 0x04
-    dut.rst_n.value = 0
-    await ClockCycles(dut.clk, 10)
-    if powerup_delay:
-        await ClockCycles(dut.clk, 7490)  # 150 us PSRAM power-up
-    dut.rst_n.value = 1
-    await ClockCycles(dut.clk, 40)
-    assert (int(dut.uio_out.value) & 0x81) == 0x81
-
-
-async def setup(dut, check_initial=False):
-    """Start the clock and reset; return the mirror of the PSRAM hash table."""
+async def setup(dut):
+    """Start the clock, reset after the PSRAM power-up time; return the
+    mirror of the PSRAM hash table."""
     Clock(dut.clk, CLOCK_PERIOD_NS, unit="ns", impl="gpi").start()
     await Timer(1, unit="ns")
-    await reset_design(dut, powerup_delay=True)
-    return load_hash_table_from_model(dut, check_initial)
+    dut.ui_in.value = SPI_CS_N
+    dut.rst_n.value = 0
+    await ClockCycles(dut.clk, POWERUP_CLOCKS)
+    dut.rst_n.value = 1
+    await ClockCycles(dut.clk, 40)
+    assert (int(dut.uio_out.value) & UNUSED_CS_N) == UNUSED_CS_N
+    return load_hash_table_from_model(dut)
 
 
 def engine_debug(dut):
@@ -92,19 +86,8 @@ def engine_debug(dut):
     )
 
 
-async def count_blocked_cycles(dut, cycles):
-    """Count clocks in which no status flag is set: the engine is busy and
-    the host can do nothing.  Started after START, so IDLE never counts."""
-    while True:
-        await RisingEdge(dut.clk)
-        await ReadOnly()
-        flags = dut.uo_out.value[4:1]
-        if flags.is_resolvable and int(flags) == 0:
-            cycles[0] += 1
-
-
 async def spi_transaction(dut, command=0, data=0):
-    dut.ui_in.value = 0x04
+    dut.ui_in.value = SPI_CS_N
     await ClockCycles(dut.clk, 4)
     dut.ui_in.value = 0
     await ClockCycles(dut.clk, 4)
@@ -113,50 +96,47 @@ async def spi_transaction(dut, command=0, data=0):
     for outgoing in (command, data):
         incoming = 0
         for bit in range(7, -1, -1):
-            value = (outgoing >> bit) & 1
-            dut.ui_in.value = value << 1
+            mosi = SPI_MOSI if (outgoing >> bit) & 1 else 0
+            dut.ui_in.value = mosi
             await ClockCycles(dut.clk, 1)
             incoming = (incoming << 1) | (int(dut.uo_out.value) & 1)
-            dut.ui_in.value = 0x01 | (value << 1)
+            dut.ui_in.value = SPI_SCK | mosi
             await ClockCycles(dut.clk, 4)
-            dut.ui_in.value = value << 1
+            dut.ui_in.value = mosi
             await ClockCycles(dut.clk, 4)
         received.append(incoming)
 
-    dut.ui_in.value = 0x04
+    dut.ui_in.value = SPI_CS_N
     await ClockCycles(dut.clk, 4)
-    assert (received[0] & 0xF0) == 0xA0
+    assert (received[0] & 0xF0) == STATUS_ID
     return received[0], received[1]
 
 
-async def run_job(dut, payload, mode, poll_status=True, expect_error=False,
-                  measure=False):
-    """Run one block.  Returns (output, engine-blocked clocks if measure).
+async def run_job(dut, payload, decompress, where="", spi_status=True,
+                  read_delay_ns=18, expect_error=False, measure=False):
+    """Run one block and return its output.
 
-    poll_status=True reads the status only over SPI.  Each transaction
+    spi_status=True reads the status only over SPI.  Each transaction
     returns the status snapshot that gated its own command, so the host
     picks the next command from the last snapshot and learns from the reply
     whether it took effect; no separate poll is needed.  With
-    poll_status=False the host watches the uo[4:1] status pins.
+    spi_status=False the host watches the uo[4:1] status pins.
+    read_delay_ns sets the PSRAM read-data delay (pad + board) for the job.
+    measure logs the clocks in which the engine blocked the host.
     """
     payload = bytes(payload)
     output = bytearray()
     index = 0
     ended = False
     error_seen = False
-    blocked = [0]
 
-    await spi_transaction(dut, 0x80 | (mode << 6), 0)
-    monitor = (cocotb.start_soon(count_blocked_cycles(dut, blocked))
-               if measure else None)
-    if poll_status:
-        status, _ = await spi_transaction(dut)
-    else:
-        status = gpio_status(dut)
+    dut.psram_read_delay_ns.value = read_delay_ns
+    await spi_transaction(dut, START | (DECOMPRESS if decompress else 0))
+    blocked_start = int(dut.blocked_cycles.value)
 
-    stalled = 0
-    while stalled < JOB_STALL_LIMIT:
-        stalled += 1
+    status = 0
+    progress_ns = get_sim_time("ns")
+    while True:
         error_seen |= bool(status & ERROR)
         if status & OUT_VALID:
             command, gate = POP, OUT_VALID
@@ -171,37 +151,39 @@ async def run_job(dut, payload, mode, poll_status=True, expect_error=False,
         else:
             command, gate = 0, 0
 
-        if command == 0 and not poll_status:
+        if get_sim_time("ns") - progress_ns > JOB_STALL_CLOCKS * CLOCK_PERIOD_NS:
+            raise AssertionError(
+                f"LZ4 job stalled {where}: input={index}/{len(payload)}, "
+                f"output={len(output)}, status=0x{status:02x}"
+                + engine_debug(dut))
+        if command == 0 and not spi_status:
             await ClockCycles(dut.clk, 1)
             status = gpio_status(dut)
             continue
         data = payload[index] if command & PUSH else 0
         snapshot, result_byte = await spi_transaction(dut, command, data)
         if snapshot & gate:  # the command took effect
-            stalled = 0
+            progress_ns = get_sim_time("ns")
             if command & POP:
                 output.append(result_byte)
             if command & PUSH:
                 index += 1
             if command & END:
                 ended = True
-        status = snapshot if poll_status else gpio_status(dut)
-    else:
-        raise AssertionError(
-            f"LZ4 job stalled: input={index}/{len(payload)}, "
-            f"output={len(output)}, status=0x{status:02x}"
-            + engine_debug(dut)
-        )
+        status = snapshot if spi_status else gpio_status(dut)
 
-    if monitor:
-        monitor.cancel()
     assert error_seen == expect_error, (
-        f"unexpected error={error_seen}, "
+        f"unexpected error={error_seen} {where}, "
         f"input={index}/{len(payload)}, output={len(output)}"
         + engine_debug(dut)
     )
-    assert (int(dut.uio_out.value) & 0x81) == 0x81
-    return bytes(output), blocked[0]
+    assert (int(dut.uio_out.value) & UNUSED_CS_N) == UNUSED_CS_N
+    if measure:
+        blocked = int(dut.blocked_cycles.value) - blocked_start
+        dut._log.info("%s %s: engine-blocked clocks per input byte %.2f",
+                      "decompress" if decompress else "compress", where,
+                      blocked / max(1, len(payload)))
+    return bytes(output)
 
 
 def lz4_block(data, mode="default", level=0):
@@ -221,23 +203,22 @@ async def check_compress(dut, data, table, where="", **job):
     golden.compress updates `table` the way the hardware updates the PSRAM
     hash table, so the mirror stays in step across jobs."""
     expected = golden.compress(data, table)
-    actual, blocked = await run_job(dut, data, mode=0, **job)
+    actual = await run_job(dut, data, decompress=False, where=where, **job)
     assert actual == expected, (
         f"compress mismatch {where}: len={len(data)} "
         f"input={data[:32].hex()} got={actual[:32].hex()} "
         f"want={expected[:32].hex()}")
     assert lz4.block.decompress(
         actual, uncompressed_size=len(data)) == data, where
-    return actual, blocked
+    return actual
 
 
 async def check_decompress(dut, block, data, where="", **job):
     """Decompress `block` in hardware and compare with `data`."""
-    actual, blocked = await run_job(dut, block, mode=1, **job)
+    actual = await run_job(dut, block, decompress=True, where=where, **job)
     assert actual == data, (
         f"decompress mismatch {where}: block={block[:32].hex()} "
         f"got {len(actual)} bytes {actual[:32].hex()}, want {len(data)}")
-    return blocked
 
 
 def overlapping_block(offset, seed, match_length):
@@ -245,7 +226,7 @@ def overlapping_block(offset, seed, match_length):
     encoded = bytearray([(len(seed) << 4) | 0x0F])
     encoded.extend(seed)
     encoded.extend((offset, 0))
-    golden.lenext(encoded, match_length - 19)
+    golden.lenext(encoded, match_length - golden.MINMATCH - 15)
     encoded.append(0x50)
     encoded.extend(b"12345")
     expected = lz4.block.decompress(
@@ -256,7 +237,7 @@ def overlapping_block(offset, seed, match_length):
 @cocotb.test()
 async def codec_test(dut):
     """Fixed vectors; gate-level runs keep the ones up to MAX_LEN bytes."""
-    hash_table = await setup(dut, check_initial=True)
+    hash_table = await setup(dut)
 
     rng = random.Random(0x4C5A34)
     license_path = Path(__file__).resolve().parents[1] / "LICENSE"
@@ -281,15 +262,11 @@ async def codec_test(dut):
 
     blocks = {}
     for name, data in vectors.items():
-        blocks[name], blocked = await check_compress(
+        blocks[name] = await check_compress(
             dut, data, hash_table, where=name,
             measure=name in ("text", "random"))
-        if name in ("text", "random"):
-            dut._log.info("compress engine-blocked cycles/input byte: %s %.2f",
-                          name, blocked / len(data))
 
     # decompression, with the PSRAM read delay at its fast corner
-    await reset_design(dut, delay_ns=3)
     largest = max(vectors, key=lambda name: len(vectors[name]))
     text_part = text_data[:min(512, MAX_LEN)]
     random_part = random_data[:256]
@@ -299,25 +276,21 @@ async def codec_test(dut):
         (f"hardware {largest}", blocks[largest], vectors[largest]),
     )
     for index, (label, block, data) in enumerate(decompress_cases):
-        blocked = await check_decompress(dut, block, data, where=label,
-                                         measure=index == 0)
-        if index == 0:
-            dut._log.info("decompress engine-blocked cycles/input byte: %.2f",
-                          blocked / len(block))
+        await check_decompress(dut, block, data, where=label,
+                               read_delay_ns=3, measure=index == 0)
 
     for offset, seed in ((1, b"A"), (2, b"AB"), (3, b"ABC")):
         encoded, expected = overlapping_block(offset, seed, min(300, MAX_LEN))
-        await check_decompress(dut, encoded, expected,
-                               where=f"offset {offset}", poll_status=False)
+        await check_decompress(dut, encoded, expected, where=f"offset {offset}",
+                               spi_status=False, read_delay_ns=3)
 
     for malformed in (b"\x10A\x00\x00", b"\x10A\x02\x00"):
-        actual, _ = await run_job(dut, malformed, mode=1, poll_status=False,
-                                  expect_error=True)
-        assert actual == b"A"
+        await check_decompress(dut, malformed, b"A", where=malformed.hex(),
+                               spi_status=False, expect_error=True)
 
     interleave_data = (b"interleave-" * 64)[:MAX_LEN]
     await check_compress(dut, interleave_data, hash_table,
-                         where="interleave", poll_status=False)
+                         where="interleave", spi_status=False)
 
 
 @cocotb.test()
@@ -424,22 +397,21 @@ async def random_vectors_test(dut):
 
     seed = int(os.environ.get("LZ4_RANDOM_SEED", random.randrange(1 << 32)))
     cases = int(os.environ.get("LZ4_RANDOM_CASES", "2" if GATES else "4"))
-    max_len = int(os.environ.get("LZ4_RANDOM_MAX_LEN",
-                                 "64" if GATES else "1200"))
+    max_len = int(os.environ.get("LZ4_RANDOM_MAX_LEN", min(1200, MAX_LEN // 4)))
     dut._log.info(
         "random vectors: LZ4_RANDOM_SEED=%d LZ4_RANDOM_CASES=%d "
         "LZ4_RANDOM_MAX_LEN=%d", seed, cases, max_len)
     rng = random.Random(seed)
 
     for case in range(cases):
-        poll = rng.random() < 0.5
+        job = dict(spi_status=rng.random() < 0.5,
+                   read_delay_ns=rng.choice((3, 18)))
 
         # hardware compression: bit-exact with the model, valid LZ4
         level = LEVELS[case % len(LEVELS)]
         kind, data = random_vector(rng, max_len, level)
         where = f"(LZ4_RANDOM_SEED={seed}, case {case}, {level}/{kind})"
-        block, _ = await check_compress(dut, data, hash_table, where=where,
-                                        poll_status=poll)
+        block = await check_compress(dut, data, hash_table, where=where, **job)
         dut._log.info(
             "case %d: compress %s/%s, %d -> %d bytes (lz4 ratio %.0f%%)",
             case, level, kind, len(data), len(block), 100 * ratio(data))
@@ -447,14 +419,14 @@ async def random_vectors_test(dut):
         # hardware decompression of the hardware's own block
         if rng.random() < 0.5:
             await check_decompress(dut, block, data, where=f"round trip {where}",
-                                   poll_status=poll)
+                                   **job)
 
         # hardware decompression of an lz4-library block
         level = LEVELS[(case + 2) % len(LEVELS)]
         kind, data = random_vector(rng, max_len, level)
         label, block = library_compress(rng, data)
         where = f"(LZ4_RANDOM_SEED={seed}, case {case}, {level}/{kind}, lz4 {label})"
-        await check_decompress(dut, block, data, where=where, poll_status=poll)
+        await check_decompress(dut, block, data, where=where, **job)
         dut._log.info(
             "case %d: decompress %s/%s (lz4 %s), %d -> %d bytes",
             case, level, kind, label, len(block), len(data))

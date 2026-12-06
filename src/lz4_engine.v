@@ -157,13 +157,13 @@ module lz4_engine (
             WIN3:  begin alu_st = 1; asel = AW; bsel = BK; dsel = DW; end
             ADVP:  begin alu_st = 1; asel = AP; bsel = BK; dsel = DP; end
             SETPT: begin alu_st = 1; asel = AQ; dsel = DT_;
-                         if (ctx == C_EXT) begin bsel = BE; sub = 1; end end
+                         if (has_match) begin bsel = BE; sub = 1; end end
             RD1:   begin txn = 1; need_ob = 1; end
             RD2:   begin alu_st = 1; asel = AT; bsel = BK; dsel = DT_; end
             QPT:   begin alu_st = 1; asel = AT; dsel = DQ; end
             PTQ:   begin alu_st = 1; asel = AQ; dsel = DT_; end
             HASH:  begin alu_st = 1; dsel = DT_; end
-            HASH2: begin alu_st = 1; end
+            HASH2: begin alu_st = 1; end  // cur: 8 shifts in all, a full turn
             TRD:   begin txn = 1; tbl_c = 1; end
             TWR:   begin txn = 1; tbl_c = 1; we_c = 1; end
             CC1:   begin alu_st = 1; asel = AE; bsel = BP; sub = 1; end
@@ -172,7 +172,7 @@ module lz4_engine (
             CMP2:  begin alu_st = 1; asel = AT; bsel = BK;
                          dsel = ok ? DT_ : DN; end
             MATCH: begin alu_st = 1; asel = AP; bsel = BE; sub = 1; dsel = DE; end
-            ALIGN: begin alu_st = 1; end
+            ALIGN: begin alu_st = 1; end  // cur: skip the uncompared bytes
             FIN:   begin alu_st = 1; asel = AW; dsel = DP; end
             E1, M1:begin alu_st = 1; asel = AQ; bsel = BP; sub = 1; dsel = DT_; end
             E2, M2:begin alu_st = 1; asel = AT; bsel = BK; kconst = 8'd19;
@@ -257,7 +257,8 @@ module lz4_engine (
     wire run   = (nc == 2'd0) ? (alu_st && !stall) : opr;
     wire tstrobe = ps_strobe && txn && tbl_c;
 
-    // history transfers start at nc == 2, table transfers at nc == 1
+    // requested one clock early: history transfers start at nc == 2,
+    // table transfers at nc == 1
     assign ps_req   = txn && !(need_ob && out_valid) && nc == {1'b0, !tbl_c};
     assign ps_we    = we_c;
     assign ps_tbl   = tbl_c;
@@ -271,17 +272,17 @@ module lz4_engine (
     wire [3:0] dres = (state == HASH) ? hnib : res;
     wire d_all = (dsel == DALL);
 
-    // OB serial input
+    // cur serial input: PSRAM history reads and output bytes from the ALU
     wire ob_alu = run && (
         (ob_mode == 2'd1 && !nc[1]) ||
         (ob_mode == 2'd2 &&  nc[1]) ||
         (ob_mode == 2'd3 && nc == 2'd0));
-    wire [3:0] ob_in = ob_sat ? 4'hf : (ob_zero ? 4'h0 : res);
-    wire ob_rd = ps_strobe && txn && !tbl_c && !we_c && (state != CMP1);
-    wire cur_sh = ob_rd || ob_alu || (ps_strobe && state == CMP1) ||
+    wire [3:0] ob_in = ob_zero ? 4'h0 : (ob_sat ? 4'hf : res);
+    wire hist_rd = ps_strobe && txn && !tbl_c && !we_c && (state != CMP1);
+    wire cur_sh = hist_rd || ob_alu || (ps_strobe && state == CMP1) ||
                   (run && (state == HASH || state == HASH2 ||
                            (state == ALIGN && !nc[1])));
-    wire [3:0] cur_top = ob_rd ? ps_sd_in : (ob_alu ? ob_in : cur[3:0]);
+    wire [3:0] cur_top = hist_rd ? ps_sd_in : (ob_alu ? ob_in : cur[3:0]);
     assign out_byte = cur[31:24];
 
     // next state helpers
@@ -326,16 +327,16 @@ module lz4_engine (
             CHK1:  if (in_full) begin br = 1; tgt = WIN1; end
             CHK2:  begin br = 1;
                        if (cout) tgt = (ctx == C_ADV) ? ADVP : SETPT;
-                       else if (eof) tgt = (ctx == C_EXT) ? E1 : FIN;
+                       else if (eof) tgt = has_match ? E1 : FIN;
                        else tgt = CHK1;
                    end
             WIN3:  begin err = cout; if (ctx != C_DEC) br = 1; end
             RD2:   if (bc != 2'd3) begin br = 1; tgt = RD1; end
-                   else if (ctx == C_EXT) begin br = 1; tgt = PTQ; end
-            QPT:   if (ctx == C_EXT) begin br = 1; tgt = ok ? CHK1 : E1; end
+                   else if (has_match) begin br = 1; tgt = PTQ; end
+            QPT:   if (has_match) begin br = 1; tgt = ok ? CHK1 : E1; end
             CC1:   if (cout) br = 1;
             CMP2:  begin br = 1;
-                       if (ctx == C_EXT) tgt = (ok && bc != 2'd3) ? CMP1 : QPT;
+                       if (has_match) tgt = (ok && bc != 2'd3) ? CMP1 : QPT;
                        else if (!ok) tgt = (bc == 2'd3) ? CHK1 : ALIGN;
                        else tgt = (bc == 2'd3) ? MATCH : CMP1;
                    end
@@ -365,7 +366,7 @@ module lz4_engine (
             // at nc == 3 the rings have rotated by three nibbles, so the
             // token's match nibble (A nibble 0) sits in A[7:4]
             DM:    if (A[7:4] != 4'hf) begin br = 1; tgt = DC; end
-            DMX:   begin err = cout; if (ib_ff) br = 1; tgt = DMX; end
+            DMX:   begin err = cout; br = 1; tgt = ib_ff ? DMX : DC; end
             DC:    begin br = 1; tgt = L2; end
             default: begin end
         endcase
@@ -426,7 +427,7 @@ module lz4_engine (
                     CC1: ctx <= C_ADV;
                     MATCH: ctx <= C_EXT;
                     F2: ctx <= C_LOAD;
-                    E2: ml_long <= cout && has_match;
+                    E2: ml_long <= cout;
                     E5: ll_long <= cout;
                     X3: ll_long <= 1'b0;  // X1-X3 next extend the match length
                     DT2: dcopy <= 1'b0;

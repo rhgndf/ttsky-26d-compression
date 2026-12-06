@@ -28,7 +28,7 @@ module psram_quad (
     input  wire [3:0] anib,
     input  wire [3:0] pnib,
     input  wire [7:0] wbyte,
-    output reg        psram_sck,
+    output wire       psram_sck,
     output reg        psram_cs_n,
     output wire [3:0] sd_out,
     output wire [3:0] sd_oe,
@@ -37,19 +37,20 @@ module psram_quad (
     output wire       done
 );
     reg       act;     // CS_n low, clocking
-    reg       gap;     // after the transfer
-    reg [4:0] n;       // during SCK cycle k, n = k + 1
-    reg [1:0] ph;      // clock within the SCK cycle
+    reg [4:0] n;       // during SCK cycle k, n = k + 1; 24..27 in the gap
+    reg [1:0] ph;      // clock within the SCK cycle: 00, 01, 11
+    wire      gap = n[4] && n[3] && !act;  // CS_n high after the transfer
+
+    assign psram_sck = ph[0];
 
     assign busy  = act || gap;
 
-    wire go      = !act && !gap && req;
+    wire go      = !busy && req;
     wire cyc_end = act && ph[1];
     wire load    = go || cyc_end;
 
-    // last cycle k: writes 15 / 17, reads 21 / 23 (n = k + 1)
-    wire fin = we ? (n == {1'b1, 2'b00, tbl, 1'b0}) :
-                    (n == {1'b1, tbl, !tbl, !tbl, 1'b0});
+    // last cycle: 14 + data nibbles (2 history, 4 table), + 6 wait for reads
+    wire fin = n == (we ? (tbl ? 5'd18 : 5'd16) : (tbl ? 5'd24 : 5'd22));
 
     // nibble for cycle k = n
     // 0..7: command on SD0 (0xEB read, 0x38 write); 8..13: address;
@@ -76,33 +77,24 @@ module psram_quad (
 
     // read data cycles k >= 20 (n >= 21), sampled one clock after SCK rises
     assign strobe = act && !we && ph == 2'd1 && n >= 5'd21;
-    assign done   = gap && (n == 5'd3);
+    assign done   = n == 5'd27;
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             act <= 1'b0;
-            gap <= 1'b0;
             n <= 5'd0;
             ph <= 2'd0;
-            psram_sck <= 1'b0;
             psram_cs_n <= 1'b1;
         end else if (act) begin
-            ph <= ph[1] ? 2'd0 : ph + 2'd1;
-            psram_sck <= !ph[1];
+            ph <= ph[1] ? 2'd0 : {ph[0], 1'b1};
             if (ph[1]) begin
-                n <= fin ? 5'd0 : n + 5'd1;
-                if (fin) begin
+                n <= fin ? 5'd24 : n + 5'd1;
+                if (fin)
                     act <= 1'b0;
-                    gap <= 1'b1;
-                end
             end
         end else if (gap) begin
             psram_cs_n <= 1'b1;
-            n <= n + 5'd1;
-            if (n == 5'd3) begin
-                gap <= 1'b0;
-                n <= 5'd0;
-            end
+            n <= done ? 5'd0 : n + 5'd1;
         end else if (go) begin
             act <= 1'b1;
             psram_cs_n <= 1'b0;

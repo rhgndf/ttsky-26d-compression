@@ -162,14 +162,14 @@ vendored PSRAM model adapted to the 1-4-4 commands. It checks:
   sometimes decompressed in hardware again), and decompresses a block the `lz4` library made in a
   random fast or high-compression level.
 
-The PSRAM model's read-data delay is set at each reset: `codec_test` decompresses with 3 ns,
-everything else runs with 18 ns. The gate-level run uses the same tests with fixed vectors of at
-most 256 bytes and fewer, shorter random cases.
+The PSRAM model's read-data delay is set for each job: `codec_test` compresses with 18 ns and
+decompresses with 3 ns, `random_vectors_test` picks one of the two per case. The gate-level run
+uses the same tests with fixed vectors of at most 256 bytes and fewer, shorter random cases.
 
 ## Area
 
-Flattened Yosys mapping to sky130_fd_sc_hd reports about 10.2k µm² (≈ 62% of the 16.5k µm² 1×1
-core): engine ≈ 8.2k, PSRAM controller ≈ 1.1k, SPI slave ≈ 1.0k. The main savings come from the
+Flattened Yosys mapping to sky130_fd_sc_hd reports about 10.0k µm² (≈ 61% of the 16.5k µm² 1×1
+core): engine ≈ 8.0k, PSRAM controller ≈ 1.1k, SPI slave ≈ 1.0k. The main savings come from the
 nibble-serial datapath (one 4-bit adder), free-running registers without enables, scan flip-flops
 (`sky130_fd_sc_hd__sdfxtp_1`) used as enable flops where an enable is needed (`lz4_ffm.v`), and
 keeping all bulk state in the PSRAM.
